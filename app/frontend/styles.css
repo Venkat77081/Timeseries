@@ -1538,3 +1538,8 @@ body.modal-open { overflow: hidden; }
 .layer-switch.on { background: var(--accent); justify-content: flex-end; }
 .layer-switch:disabled { cursor: not-allowed; opacity: .55; }
 .layer-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ======================================== layer L2: combine models (30.5) === */
+.ens-bar { height: 10px; border-radius: 5px; background: var(--surface-3); overflow: hidden; }
+.ens-bar span { display: block; height: 100%; background: var(--accent); border-radius: 5px; }
+tr.ens-off td { color: var(--ink-muted); }

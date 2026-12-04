@@ -175,6 +175,8 @@ from ingest.modeling import linear_params
 # series was passed. See ingest/global_model.py.
 from ingest.modeling import _build_ml_features, _make_ml_estimator, _oos_resid_std
 from ingest.hybrid import HYBRID_VARIANT, fit_trend as fit_hybrid_trend, future_trend, trend_for_dates
+from ingest import ensemble as ens
+from ingest.bundle import build_ensemble_bundle
 from ingest.intervals import band as interval_band, calibrate as calibrate_intervals, coverage as interval_coverage, pinball
 
 # The pooled model's estimator. A gradient-boosted tree is what global
@@ -2338,7 +2340,7 @@ LAYER_DEFS = {
     "intervals": {"code": "L5", "name": "Calibrated P10 / P50 / P90", "where": "after step 30",
                   "implemented": True, "needs": None},
     "ensemble": {"code": "L2", "name": "Combine models", "where": "step 30.5",
-                 "implemented": False, "needs": None},
+                 "implemented": True, "needs": None},
     "online": {"code": "L3", "name": "Keep re-weighting after deploy", "where": "Predict",
                "implemented": False, "needs": "ensemble"},
     "hierarchy": {"code": "L4", "name": "Make levels add up", "where": "step 5 + after step 30",
@@ -3311,6 +3313,13 @@ def _fit_one_model(
     level, which is the equivalent step for a pooled fit and is applied
     to every series alike.
     """
+    if model_name == ens.ENSEMBLE_MODEL:
+        return _fit_ensemble(
+            fold_train_target, fold_train_dates, pre_test_dates, pre_test_target, pre_test_regressors,
+            train_row_count, h, m, freq_label, cfg, known_ahead_cols, elig_cfg, seasonal_strength_label,
+            prophet_mode, holidays_df, forecast_strategy, params, with_intervals, intermittency_label,
+            imputation_overrides, structure, panel, series_key, pooled_cache, pooled_cfg, pooled_known_ahead_cols,
+        )
     spec = None
     if model_name not in (BENCHMARK, GLOBAL_MODEL):
         try:
@@ -3357,6 +3366,46 @@ def _fit_one_model(
             "sigma2": [float(v) for v in np.atleast_1d(np.asarray(sigma2, dtype=float))]
             if sigma2 is not None else [0.0],
         }
+    return ForecastResult(mean, lower, upper, info, fitted=fitted)
+
+
+def _fit_ensemble(fold_train_target, fold_train_dates, pre_test_dates, pre_test_target, pre_test_regressors,
+                  train_row_count, h, m, freq_label, cfg, known_ahead_cols, elig_cfg, seasonal_strength_label,
+                  prophet_mode, holidays_df, forecast_strategy, params, with_intervals, intermittency_label,
+                  imputation_overrides, structure, panel, series_key, pooled_cache, pooled_cfg,
+                  pooled_known_ahead_cols):
+    """Layer L2 as an ordinary model kind. `params` is {"weights": {key: w}}:
+    each member is fitted exactly as its own row would be (its own step 17
+    transform, its own structure cache), and the forecasts are blended.
+    Because it is just a model, the rolling walk, step 32, the gate and the
+    step 34 refit all handle it with no special case."""
+    weights = {k: float(w) for k, w in ((params or {}).get("weights") or {}).items() if float(w) > 0}
+    if not weights:
+        raise ValueError("an ensemble needs at least one member with a positive weight")
+    fcs, fitted_members = {}, []
+    for key, w in weights.items():
+        member, variant = key.split("::", 1)
+        fc = _fit_one_model(
+            member, variant, fold_train_target, fold_train_dates, pre_test_dates, pre_test_target,
+            pre_test_regressors, train_row_count, h, m, freq_label, cfg, known_ahead_cols, elig_cfg,
+            seasonal_strength_label, prophet_mode, holidays_df, forecast_strategy, None, with_intervals,
+            intermittency_label, imputation_overrides,
+            structure.setdefault(key, {}) if structure is not None else None,
+            panel, series_key, pooled_cache, pooled_cfg, pooled_known_ahead_cols,
+        )
+        fcs[key] = fc
+        fitted_members.append({"key": key, "model": member, "variant": variant, "weight": w,
+                               "fitted": fc.fitted,
+                               "forecast": {"mean": [float(v) for v in np.asarray(fc.mean, dtype=float)],
+                                            "lower": None if fc.lower is None else [float(v) for v in np.asarray(fc.lower, dtype=float)],
+                                            "upper": None if fc.upper is None else [float(v) for v in np.asarray(fc.upper, dtype=float)]}})
+    n = min(len(fc.mean) for fc in fcs.values())
+    mean = ens.combine({k: np.asarray(f.mean, dtype=float)[:n] for k, f in fcs.items()}, weights)
+    have_bounds = all(f.lower is not None and f.upper is not None for f in fcs.values())
+    lower = ens.combine({k: np.asarray(f.lower, dtype=float)[:n] for k, f in fcs.items()}, weights) if have_bounds else None
+    upper = ens.combine({k: np.asarray(f.upper, dtype=float)[:n] for k, f in fcs.items()}, weights) if have_bounds else None
+    info = {"model": ens.ENSEMBLE_MODEL, "label": f"{len(weights)} members", "weights": weights}
+    fitted = {"kind": "ensemble", "model": ens.ENSEMBLE_MODEL, "weights": weights, "members": fitted_members}
     return ForecastResult(mean, lower, upper, info, fitted=fitted)
 
 
@@ -3732,6 +3781,7 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
     # refitting anything. Scoped by the stale-result fingerprint like the
     # rest of this result.
     oof: dict[str, dict[str, list]] = {}
+    oof_scale: dict[int, float] = {}   # fold -> in-sample naive MAE (the MASE denominator)
 
     def _record_oof(key: str, fold_index: int, pos, y_true, y_pred, stride: int) -> None:
         step = max(1, h * max(1, int(stride or 1)))
@@ -3766,6 +3816,7 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
         fold_train_dates = pre_test_dates.iloc[:fold.train_periods].reset_index(drop=True)
         y_true_all = fold_source.iloc[fold.train_periods:fold.train_periods + fold.validate_periods].to_numpy()
         naive_mae = in_sample_mae_naive(fold_train_target.to_numpy(), m)
+        oof_scale[fold.index] = float(naive_mae) if naive_mae else None
 
         # The benchmark walks the same origins as everything else, or its
         # MASE and MSE would be measuring a different forecast task from
@@ -3933,11 +3984,19 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
     # The offsets are what ships; the coverage next to them is CROSS-FOLD
     # (each fold checked against offsets from the others), so it is not
     # flattering itself.
+    # Layer L2: the blend, built from the forecasts above (no refitting).
+    if _layer_on(session, "ensemble"):
+        ens_row = _ensemble_row(session, series_key, rows_out, oof, oof_scale)
+        if ens_row is not None:
+            bench_at = next((i for i, r in enumerate(rows_out) if r["is_benchmark"]), len(rows_out))
+            rows_out.insert(bench_at, ens_row)
+
     if _layer_on(session, "intervals"):
         for r in rows_out:
             if r.get("failed"):
                 continue
-            entry = oof.get(f"{r['model']}::{r['variant']}")
+            entry = (r.get("ensemble") or {}).get("oof") if r["model"] == ens.ENSEMBLE_MODEL \
+                else oof.get(f"{r['model']}::{r['variant']}")
             r["calibrated"] = calibrate_intervals(entry, h) if entry else None
 
     return {
@@ -3949,6 +4008,7 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
                   for f in folds],
         "rows": rows_out, "pre_ticked": top2,
         "oof": oof,
+        "oof_scale": oof_scale,
         "layers": [k for k in LAYER_DEFS if _layer_on(session, k)],
         "forecast_strategy": cfg["forecast_strategy"], "horizon": h, "seasonal_period": m,
         "warnings": elig_result.warnings,
@@ -4191,6 +4251,104 @@ def _rolling_origin_forecast(ctx, model_name, variant, params, source, dates, re
             lower, upper, n_origins, stride, last_info)
 
 
+def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: dict,
+                  oof_scale: dict) -> dict | None:
+    """The step 30 row for layer L2, from stored validation forecasts.
+
+    Members are automatic unless the user picked them for this series.
+    The row's score is expanding-fold (weights never see the fold they are
+    graded on) and is scaled against the benchmark ON THE SAME POINTS, so
+    it reads exactly like every other row's MASE."""
+    cfg = _layers_config(session)["ensemble"]
+    auto, left_out = ens.auto_members(rows, oof, f"{BENCHMARK}::benchmark")
+    chosen = ((session.get("ensemble_members") or {}).get(series_key or ""))
+    members = [k for k in chosen if k in oof] if chosen is not None else auto
+    candidates = sorted({f"{r['model']}::{r['variant']}" for r in rows
+                         if not r.get("failed") and not r.get("is_benchmark")
+                         and r["model"] != ens.ENSEMBLE_MODEL
+                         and f"{r['model']}::{r['variant']}" in oof})
+    base = {"model": ens.ENSEMBLE_MODEL, "variant": ens.ENSEMBLE_VARIANT, "family": "ensemble",
+            "is_benchmark": False, "tunable": False, "fold_metrics": [], "caveats": []}
+    built = ens.build(oof, members, oof_scale, cap=float(cfg.get("max_weight", ens.DEFAULT_CAP)),
+                      loss=cfg.get("loss", "mae")) if len(members) >= 2 else None
+    meta = {"auto": chosen is None, "auto_members": auto, "left_out": left_out,
+            "candidates": candidates, "members": members}
+    if built is None:
+        if len(members) < 2 and chosen is None:
+            msg = (f"only {len(members)} model qualifies automatically -- the others do not beat seasonal "
+                   f"naive on validation. Tick another model below to combine anyway.")
+        elif len(members) < 2:
+            msg = "tick at least two models to combine."
+        else:
+            msg = "these models have no validation points in common to fit weights on."
+        return {**base, "failed": True, "error": msg, "ensemble": meta}
+    bench = oof.get(f"{BENCHMARK}::benchmark")
+    bench_raw = None
+    if bench:
+        keep = set(zip(built["oof"]["fold"], built["oof"]["position"]))
+        per_fold = {}
+        for f, p, yt, yp in zip(bench["fold"], bench["position"], bench["y_true"], bench["y_pred"]):
+            if (f, p) in keep and yt is not None and yp is not None:
+                per_fold.setdefault(f, []).append(abs(yt - yp))
+        vals = [np.mean(v) / oof_scale[f] for f, v in per_fold.items() if oof_scale.get(f)]
+        bench_raw = float(np.mean(vals)) if vals else None
+    scaled = lambda v: _mase_vs_benchmark(v, bench_raw)  # noqa: E731
+    best = built["best_member"]
+    return {
+        **base, "failed": False,
+        "fit_label": f"{len([w for w in built['weights'].values() if w > 0])} members"
+                     f"{' · auto' if chosen is None else ' · your pick'}",
+        "mase": scaled(built["raw_mase"]), "raw_mase": built["raw_mase"],
+        "mae": built["mae"], "rmse": None, "mape": None, "smape": None, "skill": None,
+        "bias_pct": None, "coverage_95": None, "fold_wins": None, "fold_total": None,
+        "points_per_fold": built["points"], "low_evidence": False, "by_horizon_mase": None,
+        "caveats": [f"scored on folds {', '.join(str(f) for f in built['scored_folds'])} with weights "
+                    f"from earlier folds only; members re-scored on the same points"],
+        "ensemble": {**meta, "weights": built["weights"], "cap": built["cap"], "loss": built["loss"],
+                     "member_mase": {k: scaled(v) for k, v in built["member_raw_mase"].items()},
+                     "best_member": best, "best_member_mase": scaled(built["member_raw_mase"][best]),
+                     "oof": built["oof"]},
+    }
+
+
+@app.post("/api/files/<file_id>/ensemble")
+def set_ensemble_members(file_id):
+    """Body: {"series": key, "members": [...] | null}. null hands the choice
+    back to the automatic rule. Re-solves from the stored step 29
+    forecasts -- nothing is refitted -- and clears the step 32-35 results
+    that described the old blend."""
+    session = require_session(file_id)
+    if not session:
+        return error("Unknown file_id.", 404)
+    if not _layer_on(session, "ensemble"):
+        return error("Switch on layer L2 (Combine models) at step 18.5 first.")
+    body = request.get_json(silent=True) or {}
+    series_key = body.get("series") or ""
+    fit = (session.get("fit_results") or {}).get(series_key)
+    if not fit or "oof" not in fit:
+        return error("Run steps 28-30 for this series first.", 409)
+    members = body.get("members")
+    if members is not None and (not isinstance(members, list) or not all(isinstance(m, str) for m in members)):
+        return error("members must be a list of 'model::variant' keys, or null.")
+    session.setdefault("ensemble_members", {})[series_key] = members
+    rows = [r for r in fit["rows"] if r["model"] != ens.ENSEMBLE_MODEL]
+    row = _ensemble_row(session, series_key or None, rows, fit["oof"], fit.get("oof_scale") or {})
+    if row is not None and _layer_on(session, "intervals") and not row.get("failed"):
+        row["calibrated"] = calibrate_intervals(row["ensemble"]["oof"], fit["horizon"])
+    bench_at = next((i for i, r in enumerate(rows) if r["is_benchmark"]), len(rows))
+    fit["rows"] = rows[:bench_at] + ([row] if row else []) + rows[bench_at:]
+    for k in ("tune_results", "refit_results", "refit_state", "download_selection"):
+        (session.get(k) or {}).pop(series_key, None)
+    return jsonify({"result": fit})
+
+
+def _ensemble_params(session: dict, series_key: str | None) -> dict | None:
+    """{"weights": ...} of this series' step 30 ensemble row, if any."""
+    fit = (session.get("fit_results") or {}).get(series_key or "") or {}
+    row = next((r for r in fit.get("rows") or [] if r["model"] == ens.ENSEMBLE_MODEL and not r.get("failed")), None)
+    return {"weights": dict(row["ensemble"]["weights"])} if row else None
+
+
 def _calibrated_offsets(session: dict, series_key: str | None) -> dict:
     """{"<model>::<variant>": offsets} from this series' step 30 result,
     when layer L5 is on. Empty otherwise -- and the fingerprint guarantees
@@ -4345,6 +4503,11 @@ def _run_tuning_and_gate(job, progress_cb, session: dict, series_key: str | None
     else:
         carry_set = set(carry_keys) | tune_set   # tuning implies carrying
     scored = [r for r in shortlist if f"{r['model']}::{r['variant']}" in carry_set]
+    ens_params = _ensemble_params(session, series_key) if _layer_on(session, "ensemble") else None
+    ens_key = f"{ens.ENSEMBLE_MODEL}::{ens.ENSEMBLE_VARIANT}"
+    if ens_params and (carry_keys is None or ens_key in carry_set):
+        scored.append({"model": ens.ENSEMBLE_MODEL, "variant": ens.ENSEMBLE_VARIANT,
+                       "family": "ensemble", "params": ens_params})
     to_tune = [r for r in scored if f"{r['model']}::{r['variant']}" in tune_set and is_tunable(r["model"], r["variant"])]
 
     total_trials = sum(trial_budget(r["model"], method) for r in to_tune)
@@ -4427,13 +4590,13 @@ def _run_tuning_and_gate(job, progress_cb, session: dict, series_key: str | None
             base_val = tuned.base_score
         else:
             try:
-                base_val = _score_on_folds(ctx, model_name, variant, None)
+                base_val = _score_on_folds(ctx, model_name, variant, row.get("params"))
             except Exception:  # noqa: BLE001
                 base_val = None
 
         base_test, base_err = None, None
         try:
-            base_test = _score_on_test(ctx, model_name, variant, None,
+            base_test = _score_on_test(ctx, model_name, variant, row.get("params"),
                                        benchmark_mse=bench_mse, benchmark=bench_fc)
         except Exception as exc:  # noqa: BLE001
             base_err = str(exc)
@@ -4482,6 +4645,9 @@ def _run_tuning_and_gate(job, progress_cb, session: dict, series_key: str | None
                 # Scaled against the benchmark's own fold score, so VAL and
                 # TEST mean the same thing: 1.00 is the benchmark, below 1
                 # beats it.
+                # Non-empty only for a configuration defined by its params
+                # (the L2 ensemble's weights); step 34 refits with these.
+                "params": row.get("params") or {},
                 "val_mase": _mase_vs_benchmark(base_val, bench_val_mase),
                 "raw_val_mase": base_val,
                 "test": base_test, "error": base_err,
@@ -4717,7 +4883,7 @@ def _resolve_picks(session: dict, series_key: str | None, picks: list[str]) -> l
             continue
         out.append({
             "model": model, "variant": variant, "config_name": config_name,
-            "params": (cfg.get("best_params") or {}) if config_name == "tuned" else {},
+            "params": (cfg.get("best_params") or {}) if config_name == "tuned" else (cfg.get("params") or {}),
             "test_metrics": cfg.get("test"),
             "val_mase": cfg.get("val_mase"),
             "forced_override": key in forced,
@@ -5228,6 +5394,8 @@ def _transformer_json(fitted: dict | None, ctx: dict) -> dict:
 def _preprocessing_for(result, ctx, session, series_key, winsorize_idx, raw_target, dates) -> dict:
     """Step 35.3's document, assembled from what this refit actually
     fitted -- never from the config that was *requested*."""
+    if (result.fitted or {}).get("kind") == "ensemble":
+        return _ensemble_preprocessing(result, ctx, session, series_key, winsorize_idx, raw_target, dates)
     confirmed = session["confirmed"]
     transformers = _fitted_transformers(result.fitted)
     detrend = getattr(transformers, "detrend", None) if transformers is not None else None
@@ -5291,6 +5459,29 @@ def _preprocessing_for(result, ctx, session, series_key, winsorize_idx, raw_targ
     offsets = _calibrated_offsets(session, series_key).get(f"{result.model}::{result.variant}")
     if offsets is not None:
         doc["intervals"] = {"method": "split conformal per horizon", "source": "step 30 validation errors",
+                            "offsets": offsets}
+    return doc
+
+
+def _ensemble_preprocessing(result, ctx, session, series_key, winsorize_idx, raw_target, dates) -> dict:
+    """Layer L2: every member's own document, built exactly as if that
+    member had been refitted alone, plus the weights. The shared parts
+    (schema, frequency, horizon) are read off the first member."""
+    import types
+    members = []
+    for mem in result.fitted["members"]:
+        sub = types.SimpleNamespace(fitted=mem["fitted"], model=mem["model"], variant=mem["variant"])
+        members.append({"key": mem["key"], "weight": mem["weight"],
+                        "preprocessing": _preprocessing_for(sub, ctx, session, series_key,
+                                                            winsorize_idx, raw_target, dates)})
+    doc = {k: v for k, v in members[0]["preprocessing"].items()
+           if k not in ("transform", "detrending", "transformer", "intervals", "imputation")}
+    doc["ensemble"] = {"weights": dict(result.fitted["weights"]), "members": members}
+    doc["layers"] = [k for k in LAYER_DEFS if _layer_on(session, k)]
+    offsets = _calibrated_offsets(session, series_key).get(f"{result.model}::{result.variant}")
+    if offsets is not None:
+        doc["intervals"] = {"method": "split conformal per horizon",
+                            "source": "the ensemble's own expanding-fold validation errors",
                             "offsets": offsets}
     return doc
 
@@ -5551,7 +5742,8 @@ def _bundle_for(session: dict, series_key: str | None, key: str):
     if result is None or prep is None or result.fitted is None:
         return None
     split_result, _ = _compute_split(session)
-    built = build_bundle(
+    builder = build_ensemble_bundle if result.fitted.get("kind") == "ensemble" else build_bundle
+    built = builder(
         result_json=result.to_json(), fitted=result.fitted, preprocessing=prep,
         history=_history_frame(session, state),
         manifest_extra={

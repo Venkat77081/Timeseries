@@ -464,3 +464,89 @@ def build_multi_bundle(bundles: list[tuple[str, bytes]], comparison_rows: list[d
                     "`comparison.csv` lists what each one scored, so you can see what each bundle\n"
                     "traded away.\n")
     return f"{root}.zip", buf.getvalue()
+
+
+def build_ensemble_bundle(
+    *, result_json: dict, fitted: dict, preprocessing: dict, history: pd.DataFrame,
+    manifest_extra: dict, when: datetime | None = None,
+) -> tuple[str, bytes]:
+    """Layer L2's zip: one complete member bundle per member under
+    `members/<n>_<slug>/` (each self-contained and self-checking), plus
+    `artifacts/weights.json` and a top-level `inference.py` that runs every
+    member in a fresh interpreter and blends the forecasts by weight.
+
+    Nesting whole bundles rather than merging their files keeps every
+    member exactly as it would ship alone -- its own pinned preprocessing,
+    its own vendored pipeline -- so the ensemble can never replay a member
+    differently from how it was validated."""
+    when = when or datetime.now(timezone.utc)
+    dates = [row["date"] for row in result_json.get("forecast", [])]
+    member_docs = {m["key"]: m["preprocessing"] for m in (preprocessing.get("ensemble") or {}).get("members", [])}
+    files: dict[str, bytes] = {}
+    members_spec, req_lines = [], set()
+    for i, mem in enumerate(fitted["members"], start=1):
+        fc = mem["forecast"]
+        member_json = {
+            **{k: result_json.get(k) for k in ("n_rows", "history_start", "history_end", "origin_date",
+                                                "test_metrics", "val_mase")},
+            "model": mem["model"], "variant": mem["variant"], "config": "base",
+            "key": f"{mem['model']}::{mem['variant']}::base", "params": {}, "info": {},
+            "forecast": [{"date": d, "mean": m_, "lower": (fc["lower"] or [None] * len(dates))[j],
+                          "upper": (fc["upper"] or [None] * len(dates))[j]}
+                         for j, (d, m_) in enumerate(zip(dates, fc["mean"]))],
+            "recommended": False, "forced_override": False,
+        }
+        _, blob = build_bundle(result_json=member_json, fitted=mem["fitted"],
+                               preprocessing=member_docs[mem["key"]], history=history,
+                               manifest_extra=manifest_extra, when=when)
+        folder = f"{i}_{_slug(mem['model'] + '_' + mem['variant'])}"
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            for name in zf.namelist():
+                data = zf.read(name)
+                files[f"members/{folder}/{name}"] = data
+                if name == "requirements.txt":
+                    req_lines.update(l for l in data.decode("utf-8").splitlines() if l.strip())
+        members_spec.append({"dir": folder, "key": mem["key"], "model": mem["model"],
+                             "variant": mem["variant"], "weight": float(mem["weight"])})
+
+    spec = {"members": members_spec, "intervals": preprocessing.get("intervals")}
+    forecast_df = pd.DataFrame([
+        {"date": row["date"], "forecast": row["mean"], "lower": row["lower"], "upper": row["upper"]}
+        for row in result_json.get("forecast", [])
+    ])
+    files["artifacts/weights.json"] = _json_bytes(spec)
+    files["inference.py"] = (_TEMPLATE_DIR / "ensemble_inference.py").read_bytes()
+    files["requirements.txt"] = ("\n".join(sorted(req_lines)) + "\n").encode("utf-8")
+    files["data/training_history.csv"] = history.to_csv(index=False).encode("utf-8")
+    files["tests/reference_forecast.csv"] = forecast_df.to_csv(index=False).encode("utf-8")
+    manifest = {
+        "bundle_version": BUNDLE_VERSION,
+        "created_utc": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "pipeline_version": PIPELINE_VERSION,
+        "model": result_json["model"], "variant": result_json["variant"], "config": result_json["config"],
+        "model_family": "ensemble", "fitted_kind": "ensemble",
+        "members": members_spec,
+        "training": {"rows": result_json["n_rows"], "start": result_json["history_start"],
+                     "end": result_json["history_end"]},
+        "validation": {"mase": result_json.get("val_mase")},
+        "test": _test_block(result_json.get("test_metrics")),
+        "layers": preprocessing.get("layers") or [],
+        "notes": manifest_extra.get("notes", []),
+    }
+    manifest["artifact_sha256"] = {path: hashlib.sha256(blob).hexdigest()
+                                   for path, blob in sorted(files.items())}
+    files["manifest.json"] = _json_bytes(manifest)
+    lines = [f"# Ensemble of {len(members_spec)} models", "",
+             "Run `python inference.py --data data/training_history.csv --mode frozen` to reproduce "
+             "`tests/reference_forecast.csv`.", "", "| member | weight |", "|---|---|"]
+    lines += [f"| {m['model']} · {m['variant']} | {m['weight']:.2%} |" for m in members_spec]
+    lines += ["", "Each member under `members/` is a complete bundle and can also be run on its own."]
+    files["README.md"] = ("\n".join(lines) + "\n").encode("utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(files):
+            zf.writestr(path, files[path])
+    name = bundle_filename(result_json["model"], preprocessing["schema"]["target_column"],
+                           result_json["config"], when)
+    return name, buf.getvalue()

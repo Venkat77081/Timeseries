@@ -72,6 +72,8 @@ const PIPELINE = [
     { n: 28, label: "Shortlist",              screen: 16 },
     { n: 29, label: "Fit in every fold",      screen: 16 },
     { n: 30, label: "Base validation",        screen: 16 },
+    // Layer L2's panel sits on the same screen, under the step 30 table.
+    { n: "30.5", label: "Combine models",     screen: 16 },
     { n: 31, label: "Hyperparameter tuning",  screen: 17 },
     // 32 and 33 are one screen and have been since they were merged:
     // the gate's verdict and the decision it drives are the same table.
@@ -7819,6 +7821,7 @@ function fitSeriesBody() {
           <tbody>${localRows(fit.rows).map((r) => renderFitRow(r, fit.folds || [])).join("")}</tbody>
         </table>
       </div>
+      ${renderEnsemblePanel(fit)}
 
       <div class="step-grid" style="margin-top:12px">
         <div class="step-card">
@@ -7881,6 +7884,78 @@ const ML_FAMILIES = new Set(["Linear/Ridge/Lasso", "RandomForest", "XGBoost",
  * apart to stop making -- which is what the head-to-head table is for.
  * On a single-series file there is no pool and nothing to take out.
  */
+/**
+ * Layer L2 (step 30.5): the blend's members and weights, under the step 30
+ * table. Members are automatic until the user ticks; every change is
+ * re-solved on the server from stored validation forecasts, no refit.
+ */
+function renderEnsemblePanel(fit) {
+  const row = (fit.rows || []).find((r) => r.model === "Ensemble");
+  if (!row) return "";
+  const e = row.ensemble || {};
+  const weights = e.weights || {};
+  const members = new Set(e.members || []);
+  const left = Object.fromEntries((e.left_out || []).map((x) => [x.key, x.reason]));
+  const pct = (v) => `${Math.round(v * 100)}%`;
+  const lines = (e.candidates || []).map((k) => {
+    const w = weights[k] || 0;
+    const on = members.has(k);
+    const m = (e.member_mase || {})[k];
+    return `
+      <tr${on ? "" : ' class="ens-off"'}>
+        <td><input type="checkbox" class="elig-checkbox" data-action="ens-toggle" data-key="${esc(k)}"
+                   aria-label="Use ${esc(k)} in the ensemble" ${on ? "checked" : ""} ${state.busy ? "disabled" : ""}></td>
+        <td><b>${esc(k.replace("::", " · "))}</b>${!on && left[k] ? `<br><span class="mono-note">${esc(left[k])}</span>` : ""}</td>
+        <td>${m != null ? m.toFixed(2) : "—"}</td>
+        <td style="min-width:200px">
+          <div class="ens-bar"><span style="width:${Math.round(w * 100)}%"></span></div>
+        </td>
+        <td class="mono-note">${on && w ? pct(w) : "—"}</td>
+      </tr>`;
+  }).join("");
+  const head = row.failed
+    ? `<div class="banner warn">${esc(row.error || "No ensemble")}</div>`
+    : `<div class="mono-note">Ensemble MASE <b>${row.mase != null ? row.mase.toFixed(2) : "—"}</b>
+         vs best member ${esc((e.best_member || "").replace("::", " · "))} <b>${e.best_member_mase != null ? e.best_member_mase.toFixed(2) : "—"}</b>
+         on the same points · weights ≥ 0, sum 1, each ≤ ${pct(e.cap || 0.6)} · ${esc((row.caveats || [])[0] || "")}</div>`;
+  return `
+    <div class="card" style="margin-top:14px">
+      <div class="title-row">
+        <div>
+          <h3 style="margin:0">30.5 · Combine models <span class="mono-note">(layer L2 · ${e.auto ? "automatic members" : "your pick"})</span></h3>
+          ${head}
+        </div>
+        ${e.auto ? "" : `<button class="pill ghost" data-action="ens-auto" ${state.busy ? "disabled" : ""}>Back to automatic</button>`}
+      </div>
+      <div class="elig-table-wrap"><table class="elig-table">
+        <thead><tr><th>Use</th><th>Model</th><th>Own MASE (same points)</th><th>Weight</th><th></th></tr></thead>
+        <tbody>${lines}</tbody>
+      </table></div>
+      <div class="subtle" style="margin-top:8px">Untick or tick a model and the weights are re-solved from the stored validation forecasts — nothing is refitted. The Ensemble row then competes at step 32 like any other model.</div>
+    </div>`;
+}
+
+async function setEnsembleMembers(members) {
+  const fit = state.fitResult;
+  if (!fit) return;
+  state.busy = true;
+  render();
+  try {
+    const data = await api(`/api/files/${state.fileId}/ensemble`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ series: fit.series_key || "", members }),
+    });
+    applyFitResult(data.result);
+    state.fitResult = data.result;
+    state.tuneResult = null;
+  } catch (err) {
+    state.fatalError = err.message;
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
 function localRows(rows) {
   return (rows || []).filter((r) => !isPanel() || r.model !== GLOBAL_MODEL);
 }
@@ -11451,6 +11526,16 @@ function handleAction(action, el, e) {
       break;
     case "layer-toggle":
       toggleLayer(el.dataset.id);
+      break;
+    case "ens-toggle": {
+      const row = (state.fitResult?.rows || []).find((r) => r.model === "Ensemble");
+      const cur = new Set(row?.ensemble?.members || []);
+      if (cur.has(el.dataset.key)) cur.delete(el.dataset.key); else cur.add(el.dataset.key);
+      setEnsembleMembers([...cur]);
+      break;
+    }
+    case "ens-auto":
+      setEnsembleMembers(null);
       break;
     case "layers-continue":
       continueFromLayers();
