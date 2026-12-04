@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from flask import Flask, jsonify, request, send_file, send_from_directory
+from flask import Flask, g, jsonify, request, send_file, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 
 import runlog
@@ -340,7 +340,65 @@ def require_session(file_id: str) -> dict | None:
         # restarted under an open browser, bring the run back from disk
         # rather than answering "Unknown file_id" to a run that exists.
         session = _restore_project_run(file_id)
+    if session is not None:
+        _drop_stale_model_results(session)
     return session
+
+
+# Everything steps 28-35 store. Dropped together whenever an input they were
+# computed from changes, so step 34 can never refit -- and step 35 never
+# export -- a configuration whose hyperparameters and test score came from
+# a different split, different cleaned data or different Phase E decisions.
+# The user's own tick-box preferences (tune_selection, carry_selection,
+# eligibility_selection) are kept: they are choices, not results.
+_MODEL_RESULT_KEYS = (
+    "fit_all", "fit_all_job", "fit_jobs", "fit_results",
+    "tune_all", "tune_all_job", "tune_jobs", "tune_results", "panel_tune_results",
+    "refit_jobs", "refit_results", "refit_state", "panel_refit_failed", "panel_refit_job",
+    "download_selection", "force_enabled",
+)
+
+
+def _upstream_fingerprint(session: dict) -> str | None:
+    """What every Phase G result depends on, in resolved form, so a save
+    that changes nothing (or only spells a default out) is not a change."""
+    if session.get("cleaned_df") is None or not session.get("confirmed"):
+        return None
+    import json
+    parts = {
+        "confirmed": session.get("confirmed"),
+        "cleaned": session.get("cleaned_token"),
+        "split": _split_params(session),
+        "provenance": session.get("provenance_decisions") or {},
+        "imputation": session.get("imputation_decisions") or {},
+        "outliers": session.get("outlier_decisions") or {},
+        "eligibility": _eligibility_config(session),
+        "features": _features_config(session),
+        "pooled": session.get("pooled_config") or {},
+        "pooled_features": session.get("pooled_features_config") or {},
+    }
+    return json.dumps(parts, sort_keys=True, default=str)
+
+
+def _drop_stale_model_results(session: dict) -> None:
+    try:
+        fp = _upstream_fingerprint(session)
+    except Exception as exc:  # noqa: BLE001 - never fail a request over this
+        runlog.warn("upstream fingerprint failed: %s", exc)
+        return
+    if fp is None:
+        return
+    previous = session.get("_upstream_fp")
+    session["_upstream_fp"] = fp
+    if previous is None or previous == fp:
+        return
+    dropped = [k for k in _MODEL_RESULT_KEYS if session.pop(k, None) is not None]
+    if dropped:
+        runlog.note("earlier step changed; dropped stale model results: %s", ", ".join(dropped))
+        try:
+            g.model_results_dropped = True
+        except RuntimeError:  # outside a request (a job thread)
+            pass
 
 
 def _restore_project_run(file_id: str, project_id: str | None = None) -> dict | None:
@@ -390,6 +448,22 @@ def _save_after_job(fn, args):
 
 
 jobs.AFTER_JOB.append(_save_after_job)
+
+
+@app.after_request
+def _flag_dropped_model_results(response):
+    """Re-check AFTER the route ran, so the request that changed an earlier
+    step is the one that drops the stale Phase G results -- and tells the
+    browser, via a header, to drop its own copies too. Registered after
+    _save_project_run, so it runs BEFORE it (Flask runs these in reverse):
+    a saved run never holds results the next load would discard."""
+    m = _RUN_PATH.match(request.path)
+    session = SESSIONS.get(m.group(1)) if m else None
+    if session is not None:
+        _drop_stale_model_results(session)
+    if getattr(g, "model_results_dropped", False):
+        response.headers["X-Model-Results-Dropped"] = "1"
+    return response
 
 
 def error(message: str, status: int = 400, detail: dict | None = None):
@@ -872,6 +946,10 @@ def clean_apply(file_id):
 
     session["cleaning_report"] = report
     session["cleaned_df"] = report.final_df
+    # A fresh token per application: re-applying cleaning (even with the
+    # same choices) produces a new frame, and everything fitted on the old
+    # one is invalidated by _drop_stale_model_results.
+    session["cleaned_token"] = uuid.uuid4().hex
     return jsonify(_cleaning_report_json(report, include_final_preview=True))
 
 

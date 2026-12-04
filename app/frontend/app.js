@@ -559,8 +559,35 @@ function esc(s) {
 function fmtNum(n) {
   return typeof n === "number" ? n.toLocaleString() : n;
 }
+/**
+ * The server dropped its Phase G results because an earlier step changed
+ * (it says so with X-Model-Results-Dropped). Drop the browser's copies too
+ * and re-lock the rail past the current step, so steps 28-35 cannot show
+ * -- or refit and export -- models fitted under the old split, data or
+ * preparation decisions.
+ */
+function resetModelResults() {
+  Object.assign(state, {
+    fitJobId: null, fitProgress: null, fitResult: null, fitExpanded: null,
+    fitAllJobId: null, fitAllProgress: null, fitAll: null,
+    tuneJobId: null, tuneProgress: null, tuneResult: null,
+    tuneAllJobId: null, tuneAllProgress: null, tuneAll: null,
+    downloadSelected: null, forceEnabled: null,
+    downloadSelectedBySeries: {}, forceEnabledBySeries: {},
+    panelGate: null, gateInclude: null,
+    panelRefitJobId: null, panelRefitProgress: null, panelRefit: null,
+    refitJobId: null, refitProgress: null, refitResult: null, refitExpanded: null,
+    exportInclude: null, pooledBundles: {}, pooledBundlesOpen: null,
+    bundleManifest: null, bundleExpanded: null,
+  });
+  const fitPos = pipelinePos(16);
+  const cur = pipelinePos(state.screen);
+  if (cur !== -1 && cur < fitPos) state.maxPos = Math.min(state.maxPos || 0, fitPos);
+}
+
 async function api(path, opts) {
   const res = await fetch(path, opts);
+  if (res.headers.get("X-Model-Results-Dropped")) resetModelResults();
   let body = null;
   let unreadable = false;
   try {
