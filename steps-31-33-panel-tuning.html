@@ -1,0 +1,1647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steps 31-33 panel tuning</title>
+<meta name="color-scheme" content="light dark">
+<style>
+/* ============================================================================
+   Forecast Studio — design system
+   ----------------------------------------------------------------------------
+   Replaces the Claude Design wireframe styling (Kalam handwriting, paper
+   texture, dashed borders) with a product surface.
+
+   Colour comes from the validated data-viz palette so the charts and the
+   chrome agree: the categorical slots, the status four, the chart chrome
+   inks and both surfaces are the palette's own values, and the charts are
+   drawn on `--surface`, which IS the surface the palette was validated
+   against (#fcfcfb light, #1a1a19 dark). Series slots 1-3 pass every gate
+   in both modes on the all-pairs list; light aqua sits below 3:1 on the
+   surface, so every chart that uses it ships direct labels and a table of
+   the same numbers, which is the relief rule.
+   ========================================================================== */
+
+/* Inter is gone: the body font is now the reference mock's Segoe UI stack,
+   which is already on the machine. Only the mono face is fetched. */
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+:root {
+  color-scheme: light;
+
+  /* -- surfaces ------------------------------------------------------- */
+  --bg:            #f1f1ef;   /* page plane, stepped down for card separation */
+  --surface:       #fcfcfb;   /* cards AND chart surface (validator light)    */
+  --surface-2:     #f6f6f4;   /* inset panels, table headers                  */
+  --surface-3:     #eeeeec;   /* hover on inset                               */
+  --rail:          #ffffff;
+
+  /* -- ink ------------------------------------------------------------ */
+  --ink:           #0b0b0b;
+  --ink-2:         #52514e;
+  --ink-muted:     #898781;
+  --ink-on-accent: #ffffff;
+
+  /* -- lines ---------------------------------------------------------- */
+  --border:        rgba(11, 11, 11, .10);
+  --border-strong: rgba(11, 11, 11, .18);
+  --grid:          #e1e0d9;
+  --axis:          #c3c2b7;
+
+  /* -- accent (categorical slot 1) ------------------------------------ */
+  --accent:        #2a78d6;
+  --accent-hover:  #256abf;
+  --accent-soft:   #eaf2fd;
+  --accent-ring:   rgba(42, 120, 214, .32);
+
+  /* -- categorical series --------------------------------------------- */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+
+  /* -- status (fixed, never themed) ----------------------------------- */
+  --good:      #0ca30c;
+  --warning:   #fab219;
+  --serious:   #ec835a;
+  --critical:  #d03b3b;
+  --good-soft:     #e9f7e9;
+  --warning-soft:  #fdf4e0;
+  --critical-soft: #fbeaea;
+  --good-ink:      #076b07;
+  --warning-ink:   #7a5600;
+  --critical-ink:  #8f2323;
+
+  /* -- type ------------------------------------------------------------ */
+  /* The type scale comes from the reference mock the user supplied: the
+     Segoe UI stack and a 15px body, against the 13.5px we had. The old
+     scale was a reading-measure scale applied to screens that are mostly
+     dense tables, and it read as zoomed out -- the rail label at 12.5px
+     was the worst of it. Every step up here is from that file. */
+  --font: 'Segoe UI', system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+
+  --fs-display: 25px;
+  --fs-title:   18px;
+  --fs-body:    15px;
+  --fs-small:   14px;
+  --fs-micro:   12.5px;
+  --fs-rail:    14.5px;
+
+  /* -- space (4px base) ------------------------------------------------ */
+  --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
+  --s5: 20px; --s6: 24px; --s7: 32px; --s8: 44px;
+
+  --r-sm: 6px; --r-md: 9px; --r-lg: 14px; --r-pill: 999px;
+
+  --shadow-1: 0 1px 2px rgba(11, 11, 11, .05);
+  --shadow-2: 0 1px 3px rgba(11, 11, 11, .07), 0 6px 16px -8px rgba(11, 11, 11, .12);
+  --shadow-pop: 0 8px 28px -10px rgba(11, 11, 11, .28);
+
+  --rail-w: 236px;
+}
+
+/* ------------------------------------------------------------ theming ---
+   One dark block, applied by an explicit `data-theme="dark"` on <html>.
+   The app sets that attribute on load from the stored choice, defaulting
+   to light -- so the toggle in the rail is the single thing that decides,
+   and there is no second copy of these values to drift out of sync with
+   the first. `color-scheme` comes with it, so form controls, scrollbars
+   and the caret follow. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg:        #0d0d0d;
+  --surface:   #1a1a19;
+  --surface-2: #212120;
+  --surface-3: #2a2a28;
+  --rail:      #141413;
+
+  --ink:       #ffffff;
+  --ink-2:     #c3c2b7;
+  --ink-muted: #898781;
+
+  --border:        rgba(255, 255, 255, .10);
+  --border-strong: rgba(255, 255, 255, .20);
+  --grid:          #2c2c2a;
+  --axis:          #383835;
+
+  --accent:       #3987e5;
+  --accent-hover: #5598e7;
+  --accent-soft:  #16283d;
+  --accent-ring:  rgba(57, 135, 229, .38);
+
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+
+  --good-soft:     #122a12;
+  --warning-soft:  #2e2410;
+  --critical-soft: #2f1616;
+  --good-ink:      #5fd35f;
+  --warning-ink:   #f0c256;
+  --critical-ink:  #f08a8a;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .5);
+  --shadow-2: 0 1px 3px rgba(0, 0, 0, .55), 0 6px 16px -8px rgba(0, 0, 0, .7);
+  --shadow-pop: 0 8px 28px -10px rgba(0, 0, 0, .8);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 var(--fs-body)/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Numbers line up in columns everywhere. */
+table, .mono-note, .v, .mono { font-variant-numeric: tabular-nums; }
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* ============================================================ app shell === */
+.page {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  align-items: start;
+}
+
+/* --- the step rail -------------------------------------------------- */
+.rail {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  background: var(--rail);
+  border-right: 1px solid var(--border);
+  padding: var(--s5) 0 var(--s7);
+}
+.rail-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 var(--s4) var(--s5);
+  font-weight: 600;
+  font-size: 17px;
+  letter-spacing: -.01em;
+}
+.rail-brand .dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.rail-phase {
+  padding: var(--s4) var(--s4) var(--s1);
+  font: 600 var(--fs-micro)/1 var(--font);
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.rail-step {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  font: 400 var(--fs-rail)/1.35 var(--font);
+  color: var(--ink-2);
+  padding: 9px var(--s4);
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+.rail-step:hover:not(:disabled) { background: var(--surface-2); color: var(--ink); }
+.rail-step:disabled { color: var(--ink-muted); cursor: default; opacity: .65; }
+.rail-step .n {
+  font: 500 13px/1 var(--mono);
+  color: var(--ink-muted);
+  text-align: right;
+}
+.rail-step.done .n { color: var(--good); }
+.rail-step.done .n::after { content: "✓"; }
+.rail-step.done .n span { display: none; }
+.rail-step.current {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+.rail-step.current .n { color: var(--accent); }
+
+/* --- main column ------------------------------------------------------ */
+.main { min-width: 0; padding: var(--s6) var(--s7) var(--s8); }
+/* The content pane fills whatever the window gives it, rather than being
+   capped at a reading measure and leaving the rest of a wide monitor
+   empty. Most screens here are tables -- a 14-column fit table, a
+   20-row series table -- and they were the ones paying for a cap chosen
+   for prose. `.main`'s padding is the only gutter.
+
+   The one cost, stated rather than designed around: a paragraph of body
+   copy on a 2560px monitor is a very long line. The prose on these
+   screens sits inside callouts and cards that carry their own width, so
+   it is the tables that actually get the room. */
+.wizard { width: 100%; max-width: none; margin: 0 auto; }
+
+/* Why the shell is a flex column: the forward button has to land in the
+   SAME place on every screen, and sticky alone only does half the job --
+   it pins the footer once the content is taller than the window, but a
+   short screen (step 9 is four lines) still ends wherever its content
+   ends. Measured before this: the button sat at 343px on step 1 and
+   900px on step 12, a 684px jump between adjacent screens.
+   So the last card grows to fill whatever height is left, and its footer
+   is pushed to the bottom of it. Tall screens keep the sticky behaviour;
+   short ones are padded out to meet it.
+   Excluded at home, where the rail is hidden and the landing page owns
+   the whole viewport on its own terms. */
+body:not(.at-home) .wizard {
+  display: flex;
+  flex-direction: column;
+  /* .main's own padding: var(--s6) top + var(--s8) bottom */
+  min-height: calc(100vh - var(--s6) - var(--s8));
+}
+body:not(.at-home) #screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+body:not(.at-home) #screen > .card:last-child {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+}
+body:not(.at-home) #screen > .card:last-child > .foot-row:last-child { margin-top: auto; }
+/* `.wide` used to be the escape hatch from the 840px cap. There is no cap
+   now, so it is kept only as a hook -- removing it would mean touching
+   every screen that asks for it. */
+.wizard.wide { max-width: none; }
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+  margin-bottom: var(--s5);
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}
+.topbar .crumbs { display: flex; align-items: center; gap: var(--s2); }
+.topbar .spacer { flex: 1 1 auto; }
+
+/* Phase A chip strip. `[hidden]` must beat the display rule, or the
+   strip stays on screen for the whole run -- `display:flex` silently
+   overrides the attribute's built-in `display:none`. */
+.steps { display: flex; gap: var(--s2); align-items: center; margin-bottom: var(--s5); }
+.steps[hidden] { display: none; }
+.step {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font: 500 var(--fs-micro)/1.6 var(--font);
+}
+.step.done { color: var(--good); border-color: color-mix(in srgb, var(--good) 35%, transparent); }
+.step.active { color: var(--ink-on-accent); background: var(--accent); border-color: var(--accent); }
+
+/* =============================================================== cards === */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+  padding: var(--s6);
+  margin-bottom: var(--s4);
+}
+.card.error-card { border-color: color-mix(in srgb, var(--critical) 45%, transparent); }
+
+.title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s4);
+  margin-bottom: var(--s4);
+}
+.eyebrow {
+  font: 600 var(--fs-micro)/1 var(--font);
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+h2.dv, .dv {
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: var(--fs-display);
+  letter-spacing: -.015em;
+  line-height: 1.25;
+}
+h3, .op-title, .step-headline {
+  font: 600 var(--fs-title)/1.35 var(--font);
+  letter-spacing: -.01em;
+  margin: 0 0 var(--s2);
+}
+.sub, .subtle {
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}
+.tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+  font: 500 var(--fs-micro)/1.7 var(--mono);
+}
+
+/* the small annotation line used everywhere */
+.mono-note {
+  font: 400 var(--fs-small)/1.6 var(--font);
+  color: var(--ink-2);
+  margin-top: 4px;
+}
+.mono-note code { font: 500 var(--fs-micro) var(--mono); background: var(--surface-2);
+                  padding: 1px 5px; border-radius: var(--r-sm); border: 1px solid var(--border); }
+.mono-note.ok { color: var(--good-ink); }
+.dv-line { font-size: var(--fs-body); color: var(--ink); }
+
+/* ============================================================ callouts === */
+.callout-blue {
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: var(--r-md);
+  padding: var(--s3) var(--s4);
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+  margin-top: var(--s3);
+}
+.banner {
+  border-radius: var(--r-md);
+  padding: var(--s3) var(--s4);
+  font-size: var(--fs-small);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.banner.warn {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  color: var(--warning-ink);
+}
+.banner.error {
+  background: var(--critical-soft);
+  border-color: color-mix(in srgb, var(--critical) 45%, transparent);
+  color: var(--critical-ink);
+}
+.banner.ok {
+  background: var(--good-soft);
+  border-color: color-mix(in srgb, var(--good) 45%, transparent);
+  color: var(--good-ink);
+}
+.banner-title { font-weight: 600; color: inherit; }
+/* Status never rides on colour alone. */
+.banner.warn::before  { content: "▲ "; font-size: 11px; }
+.banner.error::before { content: "● "; font-size: 11px; }
+.banner.ok::before    { content: "✓ "; font-size: 11px; }
+
+/* ======================================== saved models + predict ======== */
+.save-cell { display: flex; gap: var(--s2); align-items: center; }
+.save-cell input {
+  width: 160px; padding: 5px var(--s2); font: inherit; font-size: var(--fs-small);
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface); color: var(--ink);
+}
+.save-cell input:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+
+.field-inline { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-small); color: var(--ink-2); }
+.field-inline select, .field-inline input {
+  padding: 5px var(--s2); font: inherit; font-size: var(--fs-small);
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface); color: var(--ink);
+}
+
+tr.row-picked { background: color-mix(in srgb, var(--series-1) 9%, transparent); }
+
+/* The column gate. Three outcomes, each with a glyph as well as a colour. */
+.check-box {
+  margin-top: var(--s3); padding: var(--s3) var(--s4);
+  border: 1px solid var(--border); border-left-width: 3px;
+  border-radius: var(--r-md); background: var(--surface-2);
+}
+.check-box.ok    { border-left-color: var(--good);     background: var(--good-soft); }
+.check-box.warn  { border-left-color: var(--warning);  background: var(--warning-soft); }
+.check-box.error { border-left-color: var(--critical); background: var(--critical-soft); }
+.check-head { font-size: var(--fs-small); font-weight: 600; color: var(--ink); }
+.check-glyph { display: inline-block; width: 1.1em; font-weight: 700; }
+.check-box.ok    .check-glyph { color: var(--good-ink); }
+.check-box.warn  .check-glyph { color: var(--warning-ink); }
+.check-box.error .check-glyph { color: var(--critical-ink); }
+.check-box code {
+  font: 400 var(--fs-micro)/1.5 var(--mono);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  padding: 1px 4px; border-radius: 3px; margin-right: 3px;
+}
+
+/* ============================================================= buttons === */
+.pill-row { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 var(--fs-small)/1.3 var(--font);
+  cursor: pointer;
+  transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+  text-decoration: none;
+}
+.pill:hover { background: var(--surface-2); }
+.pill:active { transform: translateY(.5px); }
+.pill.ghost { border-color: var(--border); background: transparent; color: var(--ink-2); }
+.pill.ghost:hover { background: var(--surface-2); color: var(--ink); }
+.pill.dark {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--ink-on-accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-1);
+}
+.pill.dark:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.pill.dark[disabled], .pill[disabled] {
+  opacity: .45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.pill.on-red { background: var(--critical); border-color: var(--critical); color: #fff; }
+.pill.small { padding: 4px 10px; font-size: var(--fs-micro); }
+/* "loses to its benchmark" in the cross-series table -- a fact about the
+   run, not a failure, so it reads as a warning rather than an error. */
+.pill.amber {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 40%, transparent);
+  color: var(--warning-ink);
+}
+.pill.chip { border-radius: var(--r-pill); background: var(--surface-2); }
+.pill.chip.blue { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, transparent); color: var(--accent); }
+.pill.chip.dashed { border-style: dashed; }
+.chip { border-radius: var(--r-pill); }
+.disabled-pill { opacity: .45; cursor: not-allowed; }
+
+.foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  margin-top: var(--s5);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--border);
+}
+.foot-row.end { justify-content: flex-end; }
+
+/* The forward button sits in the same place on every screen.
+   It used to ride the end of the content, so it landed wherever that
+   screen happened to finish: near the top on the split screen, three
+   scrolls down on the step 30 fit table. Sticking the card's LAST
+   foot-row to the bottom of the viewport puts "next" in one fixed
+   position for the whole wizard, and the button stays reachable without
+   scrolling to the end of a twenty-series table first.
+
+   Scoped to `:last-child` of a card on purpose: a few screens carry a
+   second foot-row mid-card (the skipped-phase and fallback branches),
+   and sticking those as well would leave two bars fighting for the same
+   edge. The negative margin cancels the card's own bottom padding so the
+   bar meets the card edge instead of floating above it. */
+.card > .foot-row:last-child {
+  position: sticky;
+  /* Pinned to where a SHORT screen's footer already lands -- the card's
+     own bottom margin plus `.main`'s bottom padding -- so a long screen
+     and a short one put the button on the same line rather than 60px
+     apart. */
+  bottom: calc(var(--s8) + var(--s4));
+  z-index: 3;
+  margin-bottom: calc(-1 * var(--s6));
+  padding-bottom: var(--s4);
+  padding-inline: var(--s6);
+  margin-inline: calc(-1 * var(--s6));
+  background: var(--surface);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+
+/* =============================================================== forms === */
+.grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--s3); }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field > label, .field > .k {
+  font: 500 var(--fs-micro)/1 var(--font);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+input[type="text"], input[type="number"], select, textarea {
+  font: 400 var(--fs-small) var(--font);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  padding: 7px 9px;
+  width: 100%;
+}
+input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); outline: none; }
+input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; }
+.elig-checkbox { cursor: pointer; }
+
+.stepper { display: inline-flex; align-items: center; gap: 0; }
+.stepper .pill { border-radius: 0; }
+.stepper .pill:first-child { border-radius: var(--r-sm) 0 0 var(--r-sm); }
+.stepper .pill:last-child { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
+.stepper input { border-radius: 0; text-align: center; width: 72px; }
+
+.toggle-row { display: flex; align-items: center; gap: var(--s2); }
+.toggle-switch {
+  width: 36px; height: 20px; border-radius: var(--r-pill);
+  background: var(--surface-3); border: 1px solid var(--border-strong);
+  position: relative; cursor: pointer; transition: background .15s ease;
+}
+.toggle-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 14px; height: 14px; border-radius: 50%;
+  background: var(--surface); box-shadow: var(--shadow-1);
+  transition: transform .15s ease;
+}
+.toggle-switch.on { background: var(--accent); border-color: var(--accent); }
+.toggle-switch.on::after { transform: translateX(16px); }
+
+/* ============================================================== tables === */
+.elig-table-wrap, .dtype-table-wrap, .preview-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overflow: auto;
+  background: var(--surface);
+}
+table { border-collapse: collapse; width: 100%; font-size: var(--fs-small); }
+thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  font: 600 var(--fs-micro)/1.4 var(--font);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  text-align: left;
+  padding: var(--s2) var(--s3);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+tbody td {
+  padding: var(--s2) var(--s3);
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: var(--surface-2); }
+/* A qualifier under a column heading: which folds a score covers, and
+   the like. Lower case and lighter, so it reads as a note rather than a
+   second heading. */
+.th-sub {
+  display: block; margin-top: 1px;
+  font: 400 var(--fs-micro)/1.3 var(--font);
+  letter-spacing: 0; text-transform: none;
+  color: var(--ink-muted); opacity: .85;
+}
+.elig-table td b, .fit-table td b { font-weight: 600; }
+.fit-table td, .elig-table td { white-space: nowrap; }
+.profile-table td, .agg-table td { padding: var(--s2) var(--s3); }
+.agg-head { font-weight: 600; color: var(--ink-muted); }
+.agg-row:hover { background: var(--surface-2); }
+.agg-select { min-width: 120px; }
+
+tr.status-not-eligible { opacity: .55; }
+tr.status-promoted    { background: color-mix(in srgb, var(--good) 7%, transparent); }
+tr.status-recommended { background: var(--accent-soft); }
+
+.status-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: var(--r-pill);
+  font: 600 var(--fs-micro)/1.6 var(--font);
+  border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--ink-2);
+}
+.status-badge.eligible      { background: var(--good-soft);     color: var(--good-ink);     border-color: color-mix(in srgb, var(--good) 35%, transparent); }
+.status-badge.degraded      { background: var(--warning-soft);  color: var(--warning-ink);  border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
+.status-badge.disqualified  { background: var(--critical-soft); color: var(--critical-ink); border-color: color-mix(in srgb, var(--critical) 40%, transparent); }
+.status-badge.disabled      { opacity: .6; }
+.status-badge.eligible::before     { content: "●"; }
+.status-badge.degraded::before     { content: "▲"; }
+.status-badge.disqualified::before { content: "■"; }
+
+/* ============================================================== panels === */
+.step-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--s3); }
+.step-card, .op-card, .mini-panel, .detail-drawer, .miss-card, .gate-box, .success-card, .preview-head {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--s3) var(--s4);
+}
+.step-card.amber, .op-card.warn, .op-subpanel.warn {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 40%, transparent);
+}
+.step-card.red { background: var(--critical-soft); border-color: color-mix(in srgb, var(--critical) 40%, transparent); }
+.step-num {
+  font: 600 var(--fs-micro)/1.4 var(--font);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  margin-bottom: 6px;
+}
+.step-card.amber .step-num { color: var(--warning-ink); }
+.step-card.red .step-num { color: var(--critical-ink); }
+.op-subpanel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--s3); }
+.success-card { background: var(--good-soft); border-color: color-mix(in srgb, var(--good) 30%, transparent); }
+
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px var(--s3); font-size: var(--fs-small); }
+.kv .k, .k { color: var(--ink-muted); font: 500 var(--fs-micro)/1.7 var(--font); letter-spacing: .04em; text-transform: uppercase; }
+.kv .v, .v { font-weight: 500; }
+
+.stat3, .stat-grid4, .stat-pair {
+  display: grid; gap: var(--s3);
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+.stat-box, .mini-stat, .stat-mini {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--s3);
+}
+.stat-box .v, .mini-stat .v, .stat-mini .v {
+  display: block;
+  font: 600 var(--fs-display)/1.15 var(--font);
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.stat-mini.highlight { border-color: var(--accent); background: var(--accent-soft); }
+.mini-stat .k, .stat-box .k { display: block; margin-bottom: 2px; }
+
+.checklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.checklist li { display: flex; gap: var(--s2); font-size: var(--fs-small); color: var(--ink-2); }
+
+/* ============================================================== charts === */
+.chart {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--s4) var(--s4) var(--s3);
+  margin-top: var(--s3);
+}
+.chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); margin-bottom: var(--s2); }
+.chart-title { font: 600 var(--fs-small)/1.3 var(--font); }
+.chart-sub { font-size: var(--fs-micro); color: var(--ink-muted); }
+/* Scoped to the SVG, not to `.chart`. A chart is not always inside a
+   `.chart` card -- the target plot sits in `.target-plot` -- and when the
+   selectors were card-scoped the series polyline lost its `fill: none`
+   and painted itself solid black, while the gridlines got no stroke at
+   all and vanished. Keying off `[data-chart]`, which the kit always
+   emits, makes the styling travel with the chart. */
+/* The viewBox drives the aspect; pinning an explicit pixel height as
+   well letterboxes the plot inside dead space once the container is
+   narrower than the viewBox. */
+svg[data-chart] { display: block; width: 100%; height: auto; overflow: visible; }
+[data-chart] .grid-line { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
+[data-chart] .axis-line { stroke: var(--axis); stroke-width: 1; shape-rendering: crispEdges; }
+[data-chart] .tick-label { fill: var(--ink-muted); font: 400 10.5px var(--font); }
+[data-chart] .axis-title { fill: var(--ink-muted); font: 500 10.5px var(--font); letter-spacing: .04em; text-transform: uppercase; }
+[data-chart] .series-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+[data-chart] .series-band { opacity: .16; stroke: none; }
+[data-chart] .point-label { fill: var(--ink-2); font: 500 10.5px var(--font); }
+[data-chart] .hover-target { fill: transparent; cursor: crosshair; }
+[data-chart] .crosshair { stroke: var(--ink-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+[data-chart] .fit-line { stroke: var(--series-2); stroke-width: 2; stroke-dasharray: 6 4; fill: none; }
+/* The catch-all that stops a stray polyline being filled. `.series-band`
+   is the one polygon that IS a fill, and a presentation attribute loses
+   to any rule -- so it has to be excluded here, not just set inline. */
+[data-chart] polyline, [data-chart] polygon:not(.series-band) { fill: none; }
+.legend { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s2); font-size: var(--fs-micro); color: var(--ink-2); }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.legend .swatch { width: 10px; height: 10px; border-radius: 2px; box-shadow: 0 0 0 1px var(--surface); }
+.chart-readout {
+  font: 500 var(--fs-micro)/1.5 var(--mono);
+  color: var(--ink-2);
+  min-height: 1.5em;
+  margin-top: 4px;
+}
+.target-plot { margin-top: var(--s3); }
+
+/* split bar (train / validation / test) */
+.split-bar { display: flex; height: 30px; border-radius: var(--r-sm); overflow: hidden; border: 1px solid var(--border); }
+.split-bar-seg {
+  display: flex; align-items: center; justify-content: center;
+  font: 600 var(--fs-micro) var(--font); color: #fff; white-space: nowrap;
+}
+.split-bar-seg.train { background: var(--series-1); }
+.split-bar-seg.val   { background: var(--series-3); }
+.split-bar-seg.test  { background: var(--series-2); }
+.split-bar-dates { display: flex; justify-content: space-between; font-size: var(--fs-micro); color: var(--ink-muted); margin-top: 4px; }
+
+/* frequency coverage strip */
+.freq-row { display: flex; align-items: center; gap: var(--s2); }
+.freq-bars { display: flex; gap: 2px; }
+.freq-bar { width: 7px; height: 20px; border-radius: 2px; }
+.freq-bar.present { background: var(--series-1); }
+.freq-bar.gap { background: var(--surface-3); border: 1px dashed var(--border-strong); }
+
+/* ============================================================ uploader === */
+.dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--r-lg);
+  padding: var(--s8) var(--s5);
+  text-align: center;
+  cursor: pointer;
+  background: var(--surface-2);
+  transition: border-color .15s ease, background .15s ease;
+}
+.dropzone:hover, .dropzone.drag-over { border-color: var(--accent); background: var(--accent-soft); }
+.file-box { display: flex; align-items: center; gap: var(--s3); background: var(--surface-2);
+            border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--s3) var(--s4); }
+.file-name { font-weight: 600; }
+.file-size { color: var(--ink-muted); font-size: var(--fs-small); }
+.sig-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.sig-chip { font: 500 var(--fs-micro) var(--mono); background: var(--surface-2);
+            border: 1px solid var(--border); border-radius: var(--r-sm); padding: 2px 7px; }
+.sig-arrow { color: var(--ink-muted); }
+
+.preview-table { width: 100%; }
+.preview-row-grid { display: grid; font: 400 var(--fs-micro)/1.7 var(--mono); }
+.preview-row-grid.header { background: var(--surface-2); font-weight: 600; color: var(--ink-muted); }
+.preview-row-grid.data:hover { background: var(--surface-2); }
+.preview-cell { padding: 3px var(--s2); border-right: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-head { border-radius: var(--r-md) var(--r-md) 0 0; }
+
+.m-field { display: flex; flex-direction: column; gap: 4px; }
+.confidence { font-size: var(--fs-micro); color: var(--ink-muted); }
+.series-summary { font-size: var(--fs-small); color: var(--ink-2); }
+.elig-stat-row { display: flex; flex-wrap: wrap; gap: var(--s3); }
+.elig-config-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s3); }
+.row { display: flex; gap: var(--s2); align-items: center; }
+.ok { color: var(--good-ink); }
+.warn-note { color: var(--warning-ink); }
+.dashed { border-style: dashed; }
+
+/* The rail is the phase indicator now; the in-card crumb was a second,
+   less capable copy of it. */
+.phase-crumb { display: none; }
+.phase-crumb--unused { display: flex; gap: var(--s2); font-size: var(--fs-micro); color: var(--ink-muted); margin-bottom: var(--s3); }
+.crumb.done { color: var(--good); }
+.crumb.active { color: var(--accent); font-weight: 600; }
+.crumb.future { opacity: .5; }
+
+/* ============================================================= loading === */
+.spinner-line {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  color: var(--ink-2); font-size: var(--fs-small);
+}
+.spinner-line::before {
+  content: ""; width: 13px; height: 13px; border-radius: 50%;
+  border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner-line::before { animation-duration: 2.4s; }
+  * { transition-duration: .01ms !important; }
+}
+
+.progress {
+  height: 5px; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; margin-top: var(--s3);
+}
+.progress > i { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width .3s ease; }
+
+/* ========================================================== responsive === */
+@media (max-width: 1000px) {
+  .page { grid-template-columns: 1fr; }
+  .rail {
+    position: static; height: auto; border-right: 0;
+    border-bottom: 1px solid var(--border);
+    display: flex; gap: var(--s1); overflow-x: auto; padding: var(--s3);
+    scrollbar-width: thin;
+  }
+  .rail-brand, .rail-phase { display: none; }
+  .rail-step {
+    width: auto; flex: 0 0 auto; border-left: 0; border-bottom: 2px solid transparent;
+    border-radius: var(--r-sm); padding: 5px var(--s3); grid-template-columns: auto auto;
+  }
+  .rail-step.current { border-bottom-color: var(--accent); }
+  .main { padding: var(--s4) var(--s4) var(--s7); }
+}
+@media (max-width: 640px) {
+  :root { --fs-display: 19px; }
+  .card { padding: var(--s4); border-radius: var(--r-md); }
+  .title-row { flex-direction: column; gap: var(--s2); }
+  .foot-row { flex-direction: column-reverse; align-items: stretch; }
+  .foot-row .pill { justify-content: center; }
+}
+
+/* ============================================================== landing === */
+/* The front door. Two routes, stated plainly: train, or predict with
+   something already trained. It takes the whole page -- the step rail is
+   hidden here, since 34 steps nobody has started is furniture, not
+   navigation. Every colour is a token, so dark mode comes for free. */
+body.at-home .rail { display: none; }
+body.at-home .page { grid-template-columns: minmax(0, 1fr); }
+body.at-home .main { padding: 0; }
+.wizard.home-width { max-width: 1060px; padding: var(--s8) var(--s5) var(--s7); }
+
+.home-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr);
+  align-items: center;
+  gap: var(--s8);
+  padding: var(--s6) 0 var(--s8);
+}
+.home-hero-copy { min-width: 0; }
+.home-brand {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  font: 600 var(--fs-title)/1 var(--font);
+  letter-spacing: -.01em;
+  margin-bottom: var(--s6);
+}
+.home-brand .dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.home-hero h1 {
+  margin: 0 0 var(--s3);
+  font: 700 clamp(27px, 3.3vw, 38px)/1.12 var(--font);
+  letter-spacing: -.028em;
+  max-width: 19ch;
+}
+.home-sub {
+  margin: 0;
+  max-width: 54ch;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+/* The hero figure is generated, not drawn: the same trend + seasonality +
+   forecast fan the app's own charts render, on the same surface, with the
+   same tokens -- so the front door shows the product rather than stock
+   art, and it stays correct in dark mode for free. */
+.home-art-frame {
+  margin: 0;
+  padding: var(--s3) var(--s3) var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+.home-art { display: block; width: 100%; height: auto; }
+.home-art-band   { fill: var(--accent); opacity: .16; stroke: none; }
+.home-art-hist   { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linejoin: round; }
+.home-art-fc     { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-dasharray: 4 3; opacity: .8; }
+.home-art-origin { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 3 4; }
+.home-art-axis   { stroke: var(--axis); stroke-width: 1; }
+.home-art-frame figcaption {
+  display: flex; align-items: center; gap: var(--s3);
+  margin-top: var(--s2);
+  font: 400 var(--fs-micro)/1.4 var(--mono);
+  color: var(--ink-muted);
+}
+.home-art-frame .key { display: inline-flex; align-items: center; gap: 5px; }
+.home-art-frame .key::before {
+  content: ""; width: 14px; height: 2px; border-radius: 2px; background: var(--accent);
+}
+.home-art-frame .key.fc::before { background: repeating-linear-gradient(90deg, var(--accent) 0 4px, transparent 4px 7px); }
+.home-art-frame .key.band::before { height: 8px; background: var(--accent); opacity: .22; }
+.home-art-frame .spacer { flex: 1 1 auto; }
+.home-art-frame .origin-note { border-left: 1px dashed var(--border-strong); padding-left: var(--s2); }
+
+.home-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s4);
+}
+.home-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  text-align: left;
+  padding: var(--s6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease;
+}
+.home-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-2);
+  border-color: var(--border-strong);
+}
+.home-card:hover .home-card-cta .arr { transform: translateX(3px); }
+.home-card-top { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s2); }
+.home-card-icon {
+  display: grid; place-items: center;
+  width: 38px; height: 38px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.home-card-icon.alt { background: color-mix(in srgb, var(--series-3) 14%, transparent); color: var(--series-3); }
+.home-card-icon svg { width: 21px; height: 21px; }
+.home-card-kicker {
+  font: 600 var(--fs-micro)/1 var(--font);
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.home-card h2 { margin: 0; font: 600 20px/1.2 var(--font); letter-spacing: -.015em; }
+.home-card p { margin: 0; color: var(--ink-2); font-size: var(--fs-body); line-height: 1.6; }
+.home-card code {
+  font: 500 var(--fs-small)/1 var(--mono);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 1px 4px;
+}
+.home-card-note { color: var(--ink-muted); font-size: var(--fs-small); }
+.home-card-cta {
+  margin-top: auto;
+  padding-top: var(--s4);
+  display: inline-flex; align-items: center; gap: var(--s2);
+  color: var(--accent);
+  font-weight: 600;
+}
+.home-card-cta .arr { transition: transform .14s ease; }
+
+.home-model-list { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: var(--s1); }
+.home-model-list li {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+.home-model-name { font-weight: 600; }
+.home-model-meta { color: var(--ink-muted); font: 400 var(--fs-micro)/1.4 var(--mono); }
+
+.home-pipeline { margin-top: var(--s8); }
+.home-pipeline-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s3);
+  margin-bottom: var(--s4);
+}
+.home-pipeline-head h3 { margin: 0; font: 600 var(--fs-title)/1.2 var(--font); }
+.home-phases {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: var(--s2);
+}
+.home-phase {
+  display: grid; gap: 2px;
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.home-phase-k { font: 600 var(--fs-micro)/1 var(--mono); color: var(--accent); letter-spacing: .06em; }
+.home-phase-n { font-weight: 500; }
+.home-phase-c { color: var(--ink-muted); font-size: var(--fs-micro); }
+
+/* The brand is a button now (it goes home); it must not look like one. */
+.rail-brand {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (max-width: 900px) {
+  .home-hero { grid-template-columns: minmax(0, 1fr); gap: var(--s6); }
+  .home-hero h1 { max-width: none; }
+}
+@media (max-width: 820px) {
+  .home-choices { grid-template-columns: minmax(0, 1fr); }
+  .wizard.home-width { padding: var(--s6) var(--s4); }
+}
+
+/* ------------------------------------------------- the predict step strip */
+/* Predict is three screens now (model → data → forecast). This is the
+   same idea as the wizard's rail, in the width of a card: where you are,
+   what is behind you, and what is not reachable yet. */
+.predict-steps {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2);
+  margin-bottom: var(--s4);
+}
+.predict-step {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  padding: 5px 12px 5px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: 500 var(--fs-small)/1.5 var(--font);
+  cursor: pointer;
+}
+.predict-step .n {
+  display: grid; place-items: center;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-muted);
+  font: 600 var(--fs-micro)/1 var(--mono);
+}
+.predict-step:hover:not(:disabled) { border-color: var(--border-strong); color: var(--ink); }
+.predict-step.current {
+  background: var(--accent); border-color: var(--accent); color: var(--ink-on-accent);
+}
+.predict-step.current .n { background: rgba(255, 255, 255, .22); color: var(--ink-on-accent); }
+.predict-step.done { color: var(--ink); }
+.predict-step.done .n {
+  background: color-mix(in srgb, var(--good) 18%, transparent);
+  color: var(--good-ink);
+}
+.predict-step:disabled { opacity: .45; cursor: not-allowed; }
+.predict-step-sep { color: var(--ink-muted); font-size: var(--fs-small); }
+
+/* -------------------------------------------- landing: flows and facts */
+.home-flow {
+  list-style: none;
+  counter-reset: flow;
+  margin: var(--s2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+.home-flow li {
+  counter-increment: flow;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: var(--s2);
+  align-items: baseline;
+  color: var(--ink-2);
+  font-size: var(--fs-small);
+}
+.home-flow li::before {
+  content: counter(flow);
+  display: grid; place-items: center;
+  width: 18px; height: 18px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--ink-muted);
+  font: 600 var(--fs-micro)/1 var(--mono);
+}
+
+.home-facts {
+  margin-top: var(--s7);
+  padding-top: var(--s5);
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: var(--s5);
+}
+.home-fact-k {
+  font: 600 var(--fs-micro)/1.4 var(--font);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  margin-bottom: var(--s1);
+}
+.home-fact-v { color: var(--ink-2); font-size: var(--fs-small); line-height: 1.6; }
+.home-fact-v code {
+  font: 500 var(--fs-micro)/1 var(--mono);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 1px 4px;
+}
+
+/* A quiet wash behind the hero so the page has a horizon rather than
+   sitting flat on one grey. */
+body.at-home .main {
+  background:
+    radial-gradient(90rem 32rem at 18% -14rem, var(--accent-soft) 0%, transparent 62%),
+    linear-gradient(var(--surface) 0, transparent 30rem);
+}
+.home-card:hover .home-card-icon { transform: scale(1.04); }
+.home-card-icon { transition: transform .14s ease; }
+
+/* ------------------------------------------------------- theme toggle --- */
+.theme-toggle {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  padding: 5px 12px 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: 500 var(--fs-small)/1.5 var(--font);
+  cursor: pointer;
+  transition: border-color .14s ease, color .14s ease;
+}
+.theme-toggle:hover { border-color: var(--border-strong); color: var(--ink); }
+.theme-toggle svg { width: 15px; height: 15px; }
+.rail-foot {
+  margin-top: var(--s6);
+  padding: var(--s4) var(--s5) 0;
+  border-top: 1px solid var(--border);
+}
+.home-brand-row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s4);
+  margin-bottom: var(--s6);
+}
+.home-brand-row .home-brand { margin-bottom: 0; }
+
+/* --------------------------------------------------- chart hover readout */
+/* The pointer lands on a line and the numbers say themselves. Every chart
+   with this also has its table underneath -- this is a convenience, not
+   the only way to the values, which is why it needs no keyboard path. */
+.chart { position: relative; }
+/* Solid, so it is never mistaken for the dashed forecast origin it
+   slides across. */
+.hover-rule {
+  stroke: var(--ink-2);
+  stroke-width: 1;
+  opacity: .5;
+  pointer-events: none;
+}
+.hover-dot { pointer-events: none; stroke: var(--surface); stroke-width: 1.5; }
+.hover-catch { cursor: crosshair; }
+.chart-tip {
+  position: absolute;
+  z-index: 3;
+  min-width: 150px;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+  font-size: var(--fs-small);
+}
+.chart-tip[hidden] { display: none; }
+.chart-tip-head {
+  font: 600 var(--fs-micro)/1.4 var(--mono);
+  color: var(--ink-muted);
+  margin-bottom: 3px;
+}
+.chart-tip-row {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s2);
+}
+.chart-tip-row .sw { width: 9px; height: 9px; border-radius: 2px; }
+.chart-tip-row .k { color: var(--ink-2); }
+.chart-tip-row .v { font: 600 var(--fs-small)/1.5 var(--mono); }
+.chart-tip-row.sub .k, .chart-tip-row.sub .v { color: var(--ink-muted); font-weight: 400; }
+
+
+/* ------------------------------------------- cross-series summary table ---
+   Rows are clickable (each opens that series), and the one currently on
+   screen below the table is marked so the two views cannot be read as
+   describing different series. */
+.elig-table tbody tr.row-current > td { background: var(--accent-soft); }
+.elig-table tbody tr[data-action="fit-all-pick"]:hover > td { background: var(--surface-2); }
+.elig-table tbody tr.row-current[data-action="fit-all-pick"]:hover > td { background: var(--accent-soft); }
+
+/* ------------------------------------------------ the series table ---
+   One row per series with an `open` control that expands into that
+   series' own screen. Shared by every screen that used to carry a series
+   dropdown, so a row looks the same everywhere. */
+.series-table tbody.series-open > tr > td { background: var(--accent-soft); }
+.series-table tbody:hover > tr:first-child > td { background: var(--surface-2); }
+.series-table tbody.series-open:hover > tr > td { background: var(--accent-soft); }
+.series-table input[type="checkbox"] { cursor: pointer; }
+
+/* ------------------------------------------------------ the open modal ---
+   `open` raises a dialog over a blurred page rather than expanding the
+   row. Two reasons it is better here than an accordion: the panel is a
+   whole screen (a split bar, charts, decision tables), so expanding one
+   pushed the rest of the table out of view and lost the comparison the
+   table exists for; and a dialog can carry its own previous/next, so
+   twenty series can be walked without closing and reopening.
+
+   blur(12px) over a 38% wash is the reference mock's own treatment --
+   the page stays legible as shape, unreadable as text. */
+/* The page behind a dialog does not scroll -- see render(). */
+body.modal-open { overflow: hidden; }
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--s6);
+  background: rgba(11, 11, 11, .38);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.modal {
+  position: relative;
+  width: min(1180px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-radius: var(--r-lg);
+  box-shadow: 0 24px 64px -16px rgba(11, 11, 11, .42);
+  overflow: hidden;
+}
+.modal-head, .modal-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  padding: var(--s4) var(--s6);
+  background: var(--surface);
+}
+.modal-head { align-items: flex-start; justify-content: space-between; border-bottom: 1px solid var(--border); }
+.modal-foot { justify-content: space-between; border-top: 1px solid var(--border); }
+/* previous/next series, then a rule, then the step's own forward button.
+   The separator says these are two different moves: one walks the series
+   inside this step, the other leaves the step. */
+.modal-foot-actions { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; justify-content: flex-end; }
+.modal-foot-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 2px var(--s2);
+  background: var(--border-strong);
+}
+/* Between --fs-title and --fs-display on purpose: a dialog title is the
+   heading of what is inside it, not of the page. */
+.modal-head h2 { margin: 0; font: 600 21px/1.3 var(--font); }
+/* Only the body scrolls, so the title and the series stepper stay put
+   however long the screen inside is. */
+.modal-body { overflow: auto; padding: var(--s5) var(--s6) var(--s3); }
+/* The panel holds whole screens, which bring their own cards. Flatten
+   the nesting so a dialog does not read as a card inside a card inside
+   a dialog. */
+.modal-body > .card, .modal-body .op-card { box-shadow: none; }
+.modal-body > .card { border: 0; padding: 0; }
+@media (max-width: 640px) {
+  .modal-scrim { padding: var(--s3); }
+  .modal-head, .modal-foot { padding: var(--s3) var(--s4); }
+  .modal-body { padding: var(--s4); }
+}
+
+/* --------------------------------------------- an expanded table row ---
+   A row that opens IN PLACE, for the levels below a dialog: a pooled
+   model's series, and a model's folds inside one of those. A second
+   dialog would have been three clicks deep and would have hidden the
+   comparison the list exists for. */
+.sub-row > td,
+.series-table tbody.series-open > tr.sub-row > td,
+.series-table tbody.series-open:hover > tr.sub-row > td,
+.sub-row:hover > td { padding: 0; background: var(--surface-2); }
+/* `.elig-table td` is nowrap, which is right for a numeric cell and
+   wrong for a paragraph in an expansion row. */
+.elig-table .sub-row > td { white-space: normal; }
+.sub-panel { padding: 12px 14px 14px; border-left: 3px solid var(--accent); }
+.sub-panel > table { background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-md); overflow: hidden; }
+.sub-panel-2 { border-left-color: var(--ink-muted); }
+.sub-table { font-size: var(--fs-micro); }
+.sub-table thead th { position: static; }
+.sub-table td { padding: 6px 10px; }
+/* An expansion row spans every column, so under the default auto layout
+   its nested table would set the OUTER table's width and the dialog
+   would grow a horizontal scrollbar. Fixed layout pins each column to
+   its declared width and lets the nested content wrap inside it. */
+.modal table { table-layout: fixed; }
+.modal td { overflow-wrap: anywhere; }
+
+
+/* ---- mockup chrome only; none of this is in the app ---- */
+body { background: var(--surface-2); margin: 0; }
+.mock-wrap { max-width: 1480px; margin: 0 auto; padding: 28px 24px 80px; }
+.mock-head h1 { font: 600 30px/1.2 var(--font); margin: 0 0 8px; }
+.mock-head p { font: 400 14px/1.6 var(--font); color: var(--ink-2); margin: 0 0 8px; max-width: 80ch; }
+.mock-cap {
+  font: 600 13px/1.4 var(--font); letter-spacing: .04em; text-transform: uppercase;
+  color: var(--ink-2); margin: 34px 0 10px; padding-bottom: 7px;
+  border-bottom: 1px solid var(--border);
+}
+.mock-cap em { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--ink-muted); }
+.mock-cap code { text-transform: none; letter-spacing: 0; font: 500 12px var(--mono);
+  background: var(--surface); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); }
+.mock-n {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; margin-right: 8px;
+  border-radius: 6px; background: var(--accent); color: #fff; font: 600 12px var(--font);
+  vertical-align: -5px;
+}
+.mock-frame {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 12px; overflow: hidden;
+}
+.mock-frame .main { padding: 20px 22px 24px; }
+/* the app pads the wizard out to the viewport so the footer pins to the
+   bottom; inside a stacked frame that is just dead space. */
+.mock-frame .wizard { min-height: 0 !important; display: block !important; }
+.mock-frame .card:last-child { display: block !important; }
+/* the real footer is sticky to the viewport bottom; inside a frame that
+   makes it overlap the card's own content. */
+.mock-frame .card > .foot-row:last-child { position: static; margin-bottom: 0; }
+/* dialog frames: render the scrim in flow instead of over the viewport */
+.mock-frame .modal-scrim { position: relative; inset: auto; padding: 22px; background: rgba(11,11,11,.14);
+  backdrop-filter: none; -webkit-backdrop-filter: none; }
+.mock-frame .modal { max-height: none; box-shadow: 0 18px 44px -16px rgba(11,11,11,.3); }
+.mock-frame .modal-body { overflow: visible; }
+/* ---- the inline expansion, proposed; would move into styles.css ---- */
+.sub-row > td,
+.series-table tbody.series-open > tr.sub-row > td,
+.series-table tbody.series-open:hover > tr.sub-row > td,
+.sub-row:hover > td { padding: 0; background: var(--surface-2); }
+.sub-panel { padding: 12px 14px 14px; border-left: 3px solid var(--accent); }
+.sub-panel > table { background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; overflow: hidden; }
+.sub-panel-2 { border-left-color: var(--ink-muted); }
+.sub-table { font-size: var(--fs-micro); }
+.sub-table thead th { position: static; }
+/* `.elig-table td` is nowrap, which is right for a numeric cell and wrong
+   for a paragraph in an expansion row. */
+.elig-table .sub-row > td { white-space: normal; }
+/* An expansion row spans every column, so under the default auto layout
+   its nested table sets the OUTER table's width and the dialog grows a
+   horizontal scrollbar. Fixed layout pins each column to its declared
+   width and lets the nested content wrap inside it instead. */
+.modal table { table-layout: fixed; }
+.modal td { overflow-wrap: anywhere; }
+.sub-table td { padding: 6px 10px; }
+.mock-note {
+  border: 1px solid #e0c56a; background: #fdf7e3; color: #5c4a12;
+  border-radius: 10px; padding: 12px 14px; font: 400 13px/1.6 var(--font);
+  margin: 14px 0 0;
+}
+.mock-note b { font-weight: 600; }
+.mock-ask { border: 1px solid var(--border); background: var(--surface); border-radius: 12px; padding: 6px 20px; }
+.mock-ask ol { font: 400 14px/1.7 var(--font); color: var(--ink-2); padding-left: 20px; }
+.mock-ask li { margin: 10px 0; }
+.mock-ask b { color: var(--ink); font-weight: 600; }
+.spinner-line::before { content: "\25CC  "; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mock-note { border-color: #6b5a22; background: #2a2412; color: #e6d9a6; }
+}
+
+</style>
+</head>
+<body class="at-home">
+<div class="mock-wrap">
+<div class="mock-head">
+  <h1>Steps 31–33 with a cross-series tuning objective</h1>
+  <p>A static mockup. Nothing is wired up. The question it exists to settle: a pooled model is
+     <b>one</b> model serving every series, but tuning runs one series at a time — so today a search
+     produces six "best" parameter sets for a model that can only have one, and nothing in the app
+     picks between them. These screens give the search a single number to minimise. Yellow notes are
+     questions back to you; the last one is the only one I cannot answer myself.</p>
+</div>
+
+<!-- ============================================================ A -->
+<div class="mock-cap"><span class="mock-n">A</span> Step 31 — what will be searched</div>
+<div class="mock-frame"><div class="main"><div class="wizard">
+  <div class="card" style="margin-bottom:12px">
+    <div class="title-row">
+      <div>
+        <h3 class="dv" style="margin:0">Per-series searches · 2</h3>
+        <div class="mono-note">Each one is scored on its own series' folds, as now. Unchanged.</div>
+      </div>
+    </div>
+    <div class="elig-table-wrap" style="margin-top:10px">
+      <table class="elig-table series-table">
+        <thead><tr><th style="width:56px">RUN</th><th style="width:200px">Series</th>
+          <th style="width:260px">Models to search</th><th style="width:120px">Trials</th>
+          <th>Scored on</th><th style="width:110px"></th></tr></thead>
+        <tbody><tr><td><input type="checkbox" checked></td><td><b>S1_P_ICE</b></td><td>ETS · seasonal<div class="mono-note">SARIMA carried, not searched</div></td><td><span class="mono-note">30</span></td><td><span class="mono-note">its own 4 folds</span></td><td style="text-align:right"><span class="pill small">open</span></td></tr></tbody>
+        <tbody><tr><td><input type="checkbox" checked></td><td><b>S2_P_SOUP</b></td><td>XGBoost · direct</td><td><span class="mono-note">40</span></td><td><span class="mono-note">its own 4 folds</span></td><td style="text-align:right"><span class="pill small">open</span></td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <div class="title-row">
+      <div>
+        <h3 class="dv" style="margin:0">Panel searches · 1</h3>
+        <div class="mono-note">One search per pooled booster, not one per series. Each trial trains the
+          model once across the panel and is scored on every series the objective covers.</div>
+      </div>
+    </div>
+    <div class="elig-table-wrap" style="margin-top:10px">
+      <table class="elig-table series-table">
+        <thead><tr><th style="width:56px">RUN</th><th style="width:200px">Pooled model</th>
+          <th style="width:260px">Objective</th><th style="width:120px">Trials</th>
+          <th>Scored on</th><th style="width:110px"></th></tr></thead>
+        <tbody><tr><td><input type="checkbox" checked></td><td><b>Pooled · XGBoost</b></td><td><b>median</b> of the per-series MASEs</td><td><span class="mono-note">40</span></td><td><span class="mono-note">4 of 6 series · 4 folds each</span></td><td style="text-align:right"><span class="pill small">open</span></td></tr></tbody>
+        <tbody><tr><td><span class="mono-note">—</span></td><td><b style="color:var(--ink-muted)">Pooled · LightGBM</b></td><td><span class="pill small amber">not ticked for tuning</span></td><td>—</td><td>—</td><td style="text-align:right"><span class="mono-note">not in this run</span></td></tr></tbody>
+      </table>
+    </div>
+    <div class="mono-note" style="margin-top:6px">Which series the objective covers is the TUNE column
+      inside the pooled row at 28–30 — the same ticks, now with teeth: before they only chose which
+      series got their own separate search.</div>
+  </div>
+
+  <div class="op-card" style="margin-bottom:12px">
+    <div class="step-num">WHAT THIS RUN COSTS</div>
+    <div class="elig-table-wrap" style="margin-top:8px">
+      <table class="elig-table">
+        <thead><tr><th style="width:280px"></th><th style="width:220px">Pooled walks</th><th>Why</th></tr></thead>
+        <tbody><tr><td><b>Today — one search per series</b></td><td>4 series × 40 trials = <b>160</b></td><td class="mono-note">each series' run starts with an empty fit cache, so nothing is shared</td></tr></tbody>
+        <tbody><tr><td><b>With a panel objective</b></td><td>40 trials = <b>40</b></td><td class="mono-note">one walk per trial, shared across every series at the same origin</td></tr></tbody>
+      </table>
+    </div>
+    <div class="mono-note" style="margin-top:8px">Roughly 4× less work on this file, and the saving grows
+      with the number of series. It comes from the fit cache that already shares a pooled fit between
+      series whose forecast origin falls on the same date — measured at 1.85s for the first series and
+      0.10s for each one after.</div>
+  </div>
+
+  <div class="card">
+    <div class="title-row">
+      <div><h2 class="dv" style="margin:0">Tune</h2>
+        <div class="mono-note">2 per-series searches · 1 panel search · 110 trials in total</div></div>
+      <button class="pill dark">Start tuning →</button>
+    </div>
+  </div>
+</div></div></div>
+
+<!-- ============================================================ B -->
+<div class="mock-cap"><span class="mock-n">B</span> Step 31 — the search running</div>
+<div class="mock-frame"><div class="main"><div class="wizard">
+  <div class="card">
+    <div class="step-num">PANEL SEARCH · POOLED · XGBOOST</div>
+    <div class="spinner-line">trial 23/40 — walking 4 series · best objective so far 0.79</div>
+    <div class="mono-note">elapsed 4m 12s</div>
+    <div class="mono-note">One model per trial, forecast for every series the objective covers, collapsed
+      to one number. Trial 0 is the configuration that ran at 28–30, so "no improvement" is a result the
+      search can return rather than a failure.</div>
+  </div>
+</div></div></div>
+
+<!-- ============================================================ C -->
+<div class="mock-cap"><span class="mock-n">C</span> Step 33 — results, panel rows kept apart from per-series rows</div>
+<div class="mock-frame"><div class="main"><div class="wizard">
+
+  <div class="card" style="margin-bottom:12px">
+    <div class="title-row">
+      <div><h3 class="dv" style="margin:0">Per-series results · 2</h3>
+        <div class="mono-note">Base against tuned on that series' own test window. Unchanged.</div></div>
+    </div>
+    <div class="elig-table-wrap" style="margin-top:10px">
+      <table class="elig-table series-table">
+        <thead><tr><th style="width:170px">Series</th><th style="width:190px">Model</th>
+          <th style="width:100px">VAL base</th><th style="width:100px">VAL tuned</th>
+          <th style="width:100px">TEST base</th><th style="width:100px">TEST tuned</th>
+          <th>Gate</th><th style="width:110px"></th></tr></thead>
+        <tbody><tr><td><b>S1_P_ICE</b></td><td>ETS · seasonal</td><td>0.74</td><td>0.71</td><td>0.76</td><td>0.72</td><td><span class="pill small">promoted · 5.3% better on test</span></td><td style="text-align:right"><span class="pill small">open</span></td></tr></tbody>
+        <tbody><tr><td><b>S2_P_SOUP</b></td><td>XGBoost · direct</td><td>1.04</td><td>0.98</td><td>1.09</td><td>1.07</td><td><span class="pill small amber">held back · only 1.8% better — 3% margin required</span></td><td style="text-align:right"><span class="pill small">open</span></td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <div class="title-row">
+      <div><h3 class="dv" style="margin:0">Panel results · 1</h3>
+        <div class="mono-note">One gate verdict for one model. Promoting it replaces the pooled
+          configuration for <em>every</em> series at once — it cannot be promoted for some and not others.</div></div>
+    </div>
+    <div class="elig-table-wrap" style="margin-top:10px">
+      <table class="elig-table series-table">
+        <thead><tr><th style="width:200px">Pooled model</th>
+          <th style="width:110px" title="Median across the series the objective covers">VAL base</th>
+          <th style="width:110px">VAL tuned</th>
+          <th style="width:110px">TEST base</th><th style="width:110px">TEST tuned</th>
+          <th>Gate</th><th style="width:110px"></th></tr></thead>
+        <tbody><tr><td><b>Pooled · XGBoost</b></td><td>0.84</td><td>0.79</td><td>0.86</td><td>0.80</td><td><span class="pill small">promoted · 7.0% better on test</span></td><td style="text-align:right"><span class="pill small">open</span></td></tr></tbody>
+      </table>
+    </div>
+    <div class="mono-note" style="margin-top:6px">Every figure here is the <b>median</b> over the four
+      series the objective covers. <code>open</code> shows all of them, and which ones the tuned
+      configuration actually helped.</div>
+  </div>
+
+  <div class="mock-note">Two decisions that are <em>different</em> and must not be confused on screen.
+    <b>(1)</b> Whether the <em>tuned</em> pooled config replaces the <em>base</em> pooled config — one
+    verdict, panel-wide, which is the Gate column above.
+    <b>(2)</b> Whether the pooled model beats that series' local models — still per series, still decided
+    at 34, unchanged. A pooled model can be promoted here and still lose to ETS on three of six series.</div>
+</div></div></div>
+
+<!-- ============================================================ D -->
+<div class="mock-cap"><span class="mock-n">D</span> <code>open</code> on a panel row — the objective, shown rather than asserted</div>
+<div class="mock-frame"><div class="modal-scrim"><div class="modal">
+  <div class="modal-head">
+    <div><h2>31–33 — Pooled · XGBoost</h2><div class="mono-note">panel search · 40 trials · objective = median of 4 series</div></div>
+    <button class="pill">Close ✕</button>
+  </div>
+  <div class="modal-body">
+    <div class="callout-blue">One search, one winning configuration, applied to every series. The rows
+      below are what that one configuration scored for each series — not four separate searches.</div>
+
+    <div class="op-card" style="margin-top:12px">
+      <div class="step-num">THE WINNING TRIAL'S OBJECTIVE</div>
+      <div class="elig-table-wrap" style="margin-top:8px">
+        <table class="elig-table">
+          <thead><tr><th style="width:190px">Series</th><th style="width:120px">VAL base</th>
+            <th style="width:120px">VAL tuned</th><th style="width:140px">Change</th><th>In the objective</th></tr></thead>
+          <tbody><tr><td><b>S1_P_ICE</b></td><td>0.82</td><td>0.74</td><td><span class="pill small">9.8% better</span></td><td><span class="mono-note">yes</span></td></tr></tbody>
+          <tbody><tr><td><b>S1_P_SOUP</b></td><td>0.79</td><td>0.77</td><td><span class="pill small">2.5% better</span></td><td><span class="mono-note">yes — <b>median</b></span></td></tr></tbody>
+          <tbody><tr><td><b>S2_P_ICE</b></td><td>0.90</td><td>0.81</td><td><span class="pill small">10.0% better</span></td><td><span class="mono-note">yes</span></td></tr></tbody>
+          <tbody><tr><td><b>S2_P_SOUP</b></td><td>0.95</td><td>1.02</td><td><span class="pill small amber">7.4% worse</span></td><td><span class="mono-note">yes</span></td></tr></tbody>
+          <tbody><tr><td><b style="color:var(--ink-muted)">S3_P_ICE</b></td><td>0.84</td><td>0.83</td><td><span class="mono-note">1.2% better</span></td><td><span class="pill small amber">unticked — trained on, not scored</span></td></tr></tbody>
+          <tbody><tr><td><b style="color:var(--ink-muted)">S3_P_SOUP</b></td><td>0.88</td><td>0.91</td><td><span class="mono-note">3.4% worse</span></td><td><span class="pill small amber">unticked — trained on, not scored</span></td></tr></tbody>
+        </table>
+      </div>
+      <div class="mono-note" style="margin-top:8px">Objective = median(0.74, 0.77, 0.81, 1.02) = <b>0.79</b>,
+        against the base configuration's median of 0.84. The two unticked series still fed the training
+        matrix — that is the "keep it in the pool, ignore its error" setting from 28–30 — so they are
+        listed with their scores and marked as not counting.</div>
+      <div class="mono-note" style="margin-top:6px">One series got <em>worse</em>. That is the honest cost
+        of one configuration serving six series, and it is shown rather than averaged away.</div>
+    </div>
+
+    <div class="op-card" style="margin-top:12px">
+      <div class="step-num">THE SEARCH</div>
+      <div class="elig-table-wrap" style="margin-top:8px">
+        <table class="elig-table">
+          <thead><tr><th style="width:90px">Trial</th><th style="width:300px">Parameters</th>
+            <th style="width:120px">Objective</th><th style="width:150px">Series improved</th><th>Note</th></tr></thead>
+          <tbody><tr><td><b>0</b></td><td class="mono-note">n_estimators 300 · depth 6 · lr 0.05</td><td>0.84</td><td><span class="mono-note">—</span></td><td class="mono-note">the configuration that ran at 28–30</td></tr></tbody>
+          <tbody><tr><td><b>12</b></td><td class="mono-note">n_estimators 600 · depth 4 · lr 0.03</td><td>0.81</td><td><span class="mono-note">3 of 4</span></td><td class="mono-note"></td></tr></tbody>
+          <tbody><tr><td><b>23</b></td><td class="mono-note">n_estimators 900 · depth 4 · lr 0.02</td><td><b>0.79</b></td><td><span class="mono-note">3 of 4</span></td><td><span class="pill small">best</span></td></tr></tbody>
+          <tbody><tr><td><b>31</b></td><td class="mono-note">n_estimators 900 · depth 8 · lr 0.02</td><td>0.88</td><td><span class="mono-note">1 of 4</span></td><td class="mono-note"></td></tr></tbody>
+        </table>
+      </div>
+      <div class="mono-note" style="margin-top:8px">Trial 0 is the base configuration by construction, so
+        "the search found nothing better" is a result it can return rather than a failure to report.</div>
+    </div>
+
+    <div class="op-card" style="margin-top:12px">
+      <div class="step-num">THE TEST WINDOW · ONE PASS</div>
+      <div class="elig-table-wrap" style="margin-top:8px">
+        <table class="elig-table">
+          <thead><tr><th style="width:190px">Series</th><th style="width:120px">TEST base</th>
+            <th style="width:120px">TEST tuned</th><th style="width:160px">vs its benchmark</th><th>Change</th></tr></thead>
+          <tbody><tr><td><b>S1_P_ICE</b></td><td>0.85</td><td>0.76</td><td><span class="pill small">beats it</span></td><td><span class="pill small">10.6% better</span></td></tr></tbody>
+          <tbody><tr><td><b>S1_P_SOUP</b></td><td>0.82</td><td>0.80</td><td><span class="pill small">beats it</span></td><td><span class="pill small">2.4% better</span></td></tr></tbody>
+          <tbody><tr><td><b>S2_P_ICE</b></td><td>0.90</td><td>0.80</td><td><span class="pill small">beats it</span></td><td><span class="pill small">11.1% better</span></td></tr></tbody>
+          <tbody><tr><td><b>S2_P_SOUP</b></td><td>0.98</td><td>1.06</td><td><span class="pill small amber">loses to it</span></td><td><span class="pill small amber">8.2% worse</span></td></tr></tbody>
+        </table>
+      </div>
+      <div class="mono-note" style="margin-top:8px">Median TEST: base 0.86 → tuned 0.80, a 7.0% improvement
+        against a 3% margin, so the gate promotes. Same rule as a per-series row; only the number it is
+        applied to is different.</div>
+    </div>
+
+    <div class="mock-note" style="margin:12px 0 0"><b>The one question I cannot answer for you.</b>
+      A per-series model is refused outright if it loses to the benchmark on its own test window. A panel
+      model loses to the benchmark on <em>some</em> series and beats it on others — here, 3 of 4 beaten,
+      S2_P_SOUP lost. Three possible floors:
+      <br><b>(a)</b> the <em>median</em> must beat the benchmark — permissive, one bad series cannot sink it;
+      <br><b>(b)</b> a <em>majority</em> of covered series must beat it — the middle;
+      <br><b>(c)</b> <em>every</em> covered series must beat it — strict, and on a six-series panel almost
+      nothing would ever pass.
+      <br>I would ship <b>(a)</b> and show the per-series verdicts beside it, because the model is already
+      competing per series at 34: a series the pooled model is bad at will simply lose to its local model
+      there, so a strict floor here would throw away a model that was the right answer for the other five.</div>
+  </div>
+  <div class="modal-foot">
+    <span class="mono-note">Esc, or a click outside, closes this.</span>
+    <div class="modal-foot-actions">
+      <button class="pill" disabled>← previous pooled model</button>
+      <button class="pill">next pooled model →</button>
+      <span class="modal-foot-sep"></span>
+      <button class="pill dark">Carry 1 config to 34 →</button>
+    </div>
+  </div>
+</div></div></div>
+
+<div class="mock-cap" style="border:0;margin-top:34px">What I will build unless you say otherwise</div>
+<div class="mock-ask">
+  <ul>
+    <li>One search per pooled booster, not one per series. Each trial trains the model once across the panel and scores every covered series.</li>
+    <li>The objective is the <b>median</b> of those per-series MASEs — same choice, same reason, as the 28–30 headline.</li>
+    <li>The TUNE ticks inside the pooled row at 28–30 become what the objective is computed over. They already read that way; this gives them teeth.</li>
+    <li>Step 33 gets a <em>Panel results</em> card beside the per-series one, with a single gate verdict. The existing rule is unchanged: <code>tuned &lt; base × margin</code> on the test window.</li>
+    <li><code>open</code> shows the objective being computed — every covered series, the median marked, the uncovered ones listed and marked as not counting — plus the trial table and the test-window pass.</li>
+    <li>A series that got <em>worse</em> is shown as such. One configuration serving six series has a cost and the screen should not hide it.</li>
+    <li>Promotion is panel-wide. Whether the pooled model then beats a given series' local models stays a separate, per-series decision at 34.</li>
+  </ul>
+  <p><b>The one thing I need from you:</b> the hard floor — (a) median beats the benchmark, (b) majority, or (c) every covered series. I recommend (a); the note in frame D says why.</p>
+</div>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+app/backend/model_store/
+
+# Runtime log written by the app; never a source file.
+app/backend/run.log
+app/backend/run.log.*
+app/backend/project_store/
+
+# Local virtualenv (app/.env is the venv, not a dotenv file).
+app/.env/
+.venv/
