@@ -1,5 +1,5 @@
 flask>=3.1
-pandas>=2.2
+pandas>=3.0  # 2.x cannot hold sentinel dates like 9999-12-31 (ns overflow); tested on 3.0.5
 openpyxl>=3.1
 pyarrow>=16.0
 chardet>=5.2

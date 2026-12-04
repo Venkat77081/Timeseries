@@ -59,6 +59,12 @@ def _non_empty_mask(series: pd.Series) -> pd.Series:
 
 
 _NULL_TOKENS = {"", "nan", "none", "null", "n/a", "na", "<na>"}
+# Missing markers inside a flag column. `-` only counts here: in a numeric
+# column it already fails coercion and is reported as a failed value.
+_BOOL_MISSING = _NULL_TOKENS | {"-", "--"}
+# Case-insensitive spellings, so the raw column can show each in a few
+# cases (Y/y, TRUE/True/true); generous on purpose, still tiny.
+_BOOL_MAX_SPELLINGS = 3 * len(_BOOL_TRUE | _BOOL_FALSE) + len(_BOOL_MISSING)
 
 
 def coerce_numeric_series(series: pd.Series) -> tuple[pd.Series, int, int]:
@@ -105,12 +111,16 @@ def try_boolean_series(series: pd.Series) -> pd.Series | None:
     them, just to conclude "too many uniques, not boolean", is real,
     avoidable cost at a few hundred thousand rows and multiple columns.
     """
+    # The cap is the whole vocabulary plus the missing markers, not 2: a
+    # real Promo_Flag carried 0/1/N/Y/no/yes/TRUE/FALSE and a bare `-`,
+    # and a 0/1 column with a stray `-` or N/A beside its NULLs read as
+    # three values. Both fell through -- one became a nine-way group key,
+    # the other stayed numeric and step 7 summed two promo=1 rows into 2.
     uniq = series.dropna().unique()
-    if not (0 < len(uniq) <= 2):
+    if not (0 < len(uniq) <= _BOOL_MAX_SPELLINGS):
         return None
-    vals = {str(v).strip().lower() for v in uniq}
-    vals.discard("")
-    if not vals or len(vals) > 2 or not vals <= (_BOOL_TRUE | _BOOL_FALSE):
+    vals = {str(v).strip().lower() for v in uniq} - _BOOL_MISSING
+    if not vals or not vals <= (_BOOL_TRUE | _BOOL_FALSE):
         return None
 
     # Vectorized instead of series.map(python_function): a per-row Python
@@ -151,7 +161,34 @@ def strip_utc_offset(text: pd.Series) -> pd.Series:
     return as_str.str.replace(_UTC_OFFSET_RE, r"\1", regex=True)
 
 
+# Year-first rows (2021-04-01, 2021/04/01, with or without a time) are
+# unambiguous, but pandas applies dayfirst=True to them anyway and returns
+# 4 January. They are always read year-month-day.
+_YEAR_FIRST = re.compile(r"^\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}")
+
+
 def _parse_dates(text: pd.Series, dayfirst: bool, mask: pd.Series) -> pd.Series:
+    parsed = _parse_dates_one_order(text, dayfirst, mask)
+    if not dayfirst:
+        return parsed
+    as_text = text.astype(str)
+    year_first = as_text.str.match(_YEAR_FIRST) & mask
+    if not year_first.any():
+        return parsed
+    rows = strip_utc_offset(text[year_first])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        fixed = pd.to_datetime(rows, errors="coerce", format="ISO8601")
+        missed = fixed.isna()
+        if missed.any():
+            fixed = fixed.copy()
+            fixed[missed] = pd.to_datetime(rows[missed], errors="coerce", format="mixed", dayfirst=False)
+    parsed = parsed.copy()
+    parsed[year_first] = fixed
+    return parsed
+
+
+def _parse_dates_one_order(text: pd.Series, dayfirst: bool, mask: pd.Series) -> pd.Series:
     """Try pandas' fast single-format inference first — vectorized, and fine
     whenever the column actually uses one consistent format (the common
     case). Only fall back to `format="mixed"` (per-row format guessing, via
@@ -246,6 +283,44 @@ def _field_order_hint(text: pd.Series) -> str | None:
     return None          # every row is genuinely ambiguous
 
 
+AMBIGUITY_SAMPLE = 2000
+
+
+def _spacing_score(parsed: pd.Series) -> tuple[int, float]:
+    """(-failed, regularity) of a set of DISTINCT dates. Regularity is how
+    even the gaps between consecutive dates are (1 = perfectly even).
+    Distinct and sorted, so panel data -- the same dates once per series,
+    nowhere near monotonic as a column -- is judged on its calendar."""
+    failed = int(parsed.isna().sum())
+    valid = pd.Series(parsed.dropna().unique()).sort_values()
+    if len(valid) < 3:
+        return -failed, 0.0
+    gaps = valid.diff().dropna().dt.total_seconds()
+    mean = gaps.mean()
+    regularity = 1.0 - min(1.0, gaps.std() / mean) if mean else 0.0
+    return -failed, round(float(regularity), 4)
+
+
+def _ambiguous_tie_break(text: pd.Series) -> str | None:
+    """"dd/mm", "mm/dd" or None, for a column whose digits never settle it.
+
+    Decided on up to AMBIGUITY_SAMPLE distinct d/m-shaped values, so a
+    60k-row file costs the same as a 2k-row one; the caller then parses
+    the column once in the chosen order. Ties stay with mm/dd, which is
+    what this module has always defaulted to."""
+    distinct = pd.Series(text.astype(str).unique())
+    distinct = distinct[distinct.str.match(_AMBIGUOUS_DMY)]
+    if len(distinct) < 3:
+        return None
+    sample = distinct.iloc[:AMBIGUITY_SAMPLE].reset_index(drop=True)
+    every = pd.Series(True, index=sample.index)
+    month_first = _spacing_score(_parse_dates(sample, False, every))
+    day_first = _spacing_score(_parse_dates(sample, True, every))
+    if day_first > month_first:
+        return "dd/mm"
+    return "mm/dd"
+
+
 def _resolve_date_column(series: pd.Series) -> tuple[pd.Series, str, int]:
     """Test dd/mm vs mm/dd (also handles 2-digit years, which pd.to_datetime
     resolves on its own) and pick whichever produces a more monotonic, more
@@ -282,6 +357,13 @@ def _resolve_date_column(series: pd.Series) -> tuple[pd.Series, str, int]:
     # this app is built around — silently falling through to the slow
     # path on every real multi-series upload.
     if attempted == 0 or (failed_a / attempted) <= 0.02:
+        # mm/dd parsed cleanly -- but on a column where EVERY row could be
+        # either order (01-02-2010 for 1 February) it would: monthly
+        # dd-mm data then reads as twelve consecutive January days and the
+        # cadence probe calls the file daily. Ask the shape of the dates.
+        if attempted and _ambiguous_tie_break(text[mask]) == "dd/mm":
+            parsed_b = _parse_dates(text, True, mask)
+            return parsed_b, "dd/mm", int((parsed_b.isna() & mask).sum())
         return parsed_a, "mm/dd", failed_a
 
     parsed_b = _parse_dates(text, True, mask)
