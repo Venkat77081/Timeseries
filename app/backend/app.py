@@ -178,6 +178,7 @@ from ingest.modeling import _build_ml_features, _make_ml_estimator, _oos_resid_s
 from ingest.hybrid import HYBRID_VARIANT, fit_trend as fit_hybrid_trend, future_trend, trend_for_dates
 from ingest import ensemble as ens
 from ingest import online
+from ingest import decision
 from ingest.bundle import build_ensemble_bundle
 from ingest.intervals import band as interval_band, calibrate as calibrate_intervals, coverage as interval_coverage, pinball
 
@@ -2348,7 +2349,7 @@ LAYER_DEFS = {
     "hierarchy": {"code": "L4", "name": "Make levels add up", "where": "step 5 + after step 30",
                   "implemented": False, "needs": "levels"},
     "decision": {"code": "L6", "name": "Turn forecasts into orders", "where": "Plan, after Predict",
-                 "implemented": False, "needs": "intervals"},
+                 "implemented": True, "needs": "intervals"},
 }
 DEFAULT_LAYERS_CONFIG = {
     "hybrid": {"enabled": False, "trend": "ridge_fourier"},
@@ -7357,6 +7358,8 @@ def predict_run(model_id):
     result = registry.run_prediction(model_id, upload["path"],
                                      horizon=int(horizon) if horizon else None, mode=mode,
                                      history_points=body.get("history_points"), weights=weights)
+    if result.get("ok"):
+        registry.save_last_forecast(model_id, result, mode)
     if result.get("ok") and folder is not None and result.get("members"):
         online.record_issued(folder, origin=(result.get("history_tail") or [{}])[-1].get("date", ""),
                              dates=[r["date"] for r in result["rows"]],
@@ -7393,6 +7396,89 @@ def _ensure_online(folder, model_id: str) -> None:
         online.init(folder, {m["key"]: m["weight"] for m in spec["members"]}, mode="off")
     except Exception:  # noqa: BLE001 - not an ensemble bundle
         pass
+
+
+# --------------------------------------------------------------------------
+# Plan (layer L6, stage 1): order quantities from each saved model's latest
+# forecast. See ingest/decision.py for the rule and its assumptions.
+# --------------------------------------------------------------------------
+@app.get("/api/plan")
+def plan_models():
+    out = []
+    for m in registry.list_models():
+        last = registry.last_forecast(m["id"])
+        out.append({
+            "id": m["id"], "name": m.get("name"), "target_column": m.get("target_column"),
+            "model": m.get("model"), "frequency": m.get("frequency"),
+            "has_forecast": bool(last and last.get("rows")),
+            "forecast_at": (last or {}).get("at"), "origin": (last or {}).get("origin"),
+            "horizon": len((last or {}).get("rows") or []),
+            "calibrated": bool((last or {}).get("offsets")),
+        })
+    return jsonify({"defaults": decision.DEFAULTS, "models": out, "rule_columns": list(decision.RULE_COLUMNS)})
+
+
+@app.post("/api/plan")
+def plan_run():
+    """Body: {settings: {stockout_cost, holding_cost, cover_periods, moq,
+    pack_size, error_correlation}, items: [{model_id, on_hand, on_order,
+    cover_periods?, moq?, pack_size?}], rules_csv?: text}. A rules file
+    overrides the typed-in values for the models it names."""
+    body = request.get_json(silent=True) or {}
+    settings = {**decision.DEFAULTS, **{k: v for k, v in (body.get("settings") or {}).items()
+                                         if k in decision.DEFAULTS}}
+    try:
+        settings = {k: float(v) for k, v in settings.items()}
+    except (TypeError, ValueError):
+        return error("Every setting must be a number.")
+    if settings["stockout_cost"] < 0 or settings["holding_cost"] < 0:
+        return error("Costs cannot be negative.")
+    if settings["stockout_cost"] + settings["holding_cost"] <= 0:
+        return error("Give a stockout cost or a holding cost; with both at zero there is nothing to balance.")
+    rules, problems = decision.parse_rules(body.get("rules_csv") or "") if body.get("rules_csv") else ({}, [])
+    rows, total_order, total_cost = [], 0.0, 0.0
+    for item in body.get("items") or []:
+        mid = item.get("model_id")
+        meta = registry.get_model(mid) if mid else None
+        if meta is None:
+            continue
+        rule = rules.get((meta.get("name") or "").lower()) or rules.get(mid.lower()) or {}
+        get = lambda k, d: float(rule[k]) if k in rule else float(item.get(k) if item.get(k) not in (None, "") else d)  # noqa: E731
+        last = registry.last_forecast(mid)
+        base = {"model_id": mid, "name": meta.get("name"), "from_rules": bool(rule)}
+        if not last or not last.get("rows"):
+            rows.append({**base, "error": "no forecast yet -- run it on the Forecast step first"})
+            continue
+        try:
+            r = decision.plan_item(
+                last["rows"], last.get("offsets"),
+                stockout_cost=settings["stockout_cost"], holding_cost=settings["holding_cost"],
+                cover_periods=int(get("cover_periods", settings["cover_periods"])),
+                on_hand=get("on_hand", 0), on_order=get("on_order", 0),
+                moq=get("moq", settings["moq"]), pack_size=get("pack_size", settings["pack_size"]),
+                error_correlation=settings["error_correlation"],
+            )
+        except ValueError as exc:
+            rows.append({**base, "error": str(exc)})
+            continue
+        total_order += r["order"]
+        total_cost += r["expected_cost"]
+        rows.append({**base, **r, "forecast_at": last.get("at"), "origin": last.get("origin")})
+    cr = decision.critical_ratio(settings["stockout_cost"], settings["holding_cost"])
+    header = ["model", "order", "target_stock", "on_hand_plus_on_order", "demand_p50_over_cover",
+              "cover_periods", "in_stock_probability", "expected_short", "expected_left", "expected_cost", "why"]
+    lines = [",".join(header)]
+    for r in rows:
+        if r.get("error"):
+            lines.append(f"\"{r['name']}\",,,,,,,,,,\"{r['error']}\"")
+        else:
+            lines.append(",".join([f"\"{r['name']}\"", f"{r['order']:.0f}", f"{r['target_stock']:.1f}",
+                                   f"{r['position']:.0f}", f"{r['demand_p50']:.1f}", str(r["cover_periods"]),
+                                   f"{r['in_stock_probability']:.3f}", f"{r['expected_short']:.2f}",
+                                   f"{r['expected_left']:.2f}", f"{r['expected_cost']:.2f}", f"\"{r['why']}\""]))
+    return jsonify({"settings": settings, "critical_ratio": cr, "rows": rows,
+                    "total_order": total_order, "total_expected_cost": total_cost,
+                    "problems": problems, "csv": "\n".join(lines) + "\n"})
 
 
 @app.get("/api/models/<model_id>/online")

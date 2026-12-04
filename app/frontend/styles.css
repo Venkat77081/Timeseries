@@ -1551,3 +1551,12 @@ tr.ens-off td { color: var(--ink-muted); }
 .ow-bar { flex: 1; max-width: 48px; display: flex; flex-direction: column-reverse; border-radius: 6px; overflow: hidden; }
 .ow-bar.proposed { outline: 2px dashed var(--ink); outline-offset: 2px; }
 .ow-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+
+/* ========================================== layer L6: plan orders (Plan) === */
+.plan-settings { display: flex; flex-wrap: wrap; gap: var(--s4); align-items: flex-end; margin-top: var(--s4); }
+.plan-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-small); color: var(--ink-2); }
+.plan-field input { width: 120px; min-height: 36px; }
+.plan-cell { width: 90px; }
+.plan-target { padding: var(--s2) var(--s3); border-radius: var(--r-md); background: var(--accent-soft); }
+.plan-target-value { font: 600 16px/1.3 var(--mono); color: var(--ink); }
+.plan-order { font-weight: 600; color: var(--accent); }

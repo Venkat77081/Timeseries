@@ -325,6 +325,7 @@ const state = {
   predictModelId: null,
   predictUpload: null,      // { upload_id, filename, size_label, check, model }
   predictResult: null,
+  plan: null, // Plan step (layer L6): {defaults, models, settings, items, include, result, rules}
   onlineState: {}, // model id -> GET /api/models/<id>/online (layer L3)
   onlineLoading: null,
   predictError: null,
@@ -3041,6 +3042,7 @@ function render() {
     case 51: html += renderProject(); break;
     case 41: html += renderPredictData(); break;
     case 42: html += renderPredictRun(); break;
+    case 43: html += renderPlan(); break;
   }
   // The step 30-33 tables carry up to 13 columns; the wizard's usual
   // 560px column can't show them without horizontal scrolling, which
@@ -10768,6 +10770,9 @@ const PREDICT_STEPS = [
   { screen: 40, n: 1, label: "Saved model" },
   { screen: 41, n: 2, label: "New data" },
   { screen: 42, n: 3, label: "Forecast" },
+  // Layer L6: order quantities from each saved model's latest forecast.
+  // Always reachable: it reads saved forecasts, not this session's upload.
+  { screen: 43, n: 4, label: "Plan orders" },
 ];
 
 function predictReach(screen) {
@@ -11114,6 +11119,118 @@ async function updateOnline(modelId, body) {
   }
 }
 
+// ------------------------------------------------- Plan orders (layer L6)
+async function loadPlan() {
+  try {
+    const data = await api("/api/plan");
+    const prev = state.plan || {};
+    state.plan = {
+      defaults: data.defaults, models: data.models, ruleColumns: data.rule_columns,
+      settings: prev.settings || { ...data.defaults },
+      items: prev.items || {},
+      include: prev.include || new Set(data.models.filter((m) => m.has_forecast).map((m) => m.id)),
+      rules: prev.rules || null, result: null, error: null,
+    };
+    await recomputePlan();
+  } catch (err) {
+    state.fatalError = err.message;
+    render();
+  }
+}
+
+async function recomputePlan() {
+  const pl = state.plan;
+  if (!pl) return;
+  const items = pl.models.filter((m) => pl.include.has(m.id)).map((m) => ({
+    model_id: m.id, ...(pl.items[m.id] || {}),
+  }));
+  try {
+    pl.result = await api("/api/plan", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings: pl.settings, items, rules_csv: pl.rules ? pl.rules.text : null }),
+    });
+    pl.error = null;
+  } catch (err) {
+    pl.error = err.message;
+  }
+  render();
+}
+
+function renderPlan() {
+  const pl = state.plan;
+  if (!pl) return `${predictSteps(43)}<div class="card"><div class="subtle">Loading saved forecasts…</div></div>`;
+  const st = pl.settings;
+  const res = pl.result;
+  const cr = res ? res.critical_ratio : null;
+  const byId = Object.fromEntries(((res && res.rows) || []).map((r) => [r.model_id, r]));
+  const num = (v, dp = 0) => (v == null || Number.isNaN(v) ? "—" : Number(v).toFixed(dp));
+  const field = (key, label, step = "any", hint = "") => `
+    <label class="plan-field">${label}
+      <input type="number" step="${step}" min="0" value="${esc(String(st[key]))}" data-action="plan-setting" data-key="${key}">
+      ${hint ? `<span class="mono-note">${hint}</span>` : ""}</label>`;
+  const rows = pl.models.map((m) => {
+    const on = pl.include.has(m.id);
+    const it = pl.items[m.id] || {};
+    const r = byId[m.id];
+    const cell = (k) => `<input type="number" min="0" step="any" class="plan-cell" value="${esc(String(it[k] ?? ""))}"
+        placeholder="0" data-action="plan-item" data-id="${esc(m.id)}" data-key="${k}" aria-label="${k.replace("_", " ")} for ${esc(m.name)}" ${on ? "" : "disabled"}>`;
+    const result = !on ? `<td colspan="5" class="mono-note">not in this plan</td>`
+      : !m.has_forecast ? `<td colspan="5" class="mono-note">no forecast yet — run it on the Forecast step</td>`
+      : !r ? `<td colspan="5" class="mono-note">…</td>`
+      : r.error ? `<td colspan="5" class="mono-note bad">${esc(r.error)}</td>`
+      : `<td>${num(r.demand_p50)}</td><td>${num(r.target_stock)}</td>
+         <td class="plan-order">${num(r.order)}</td>
+         <td>${Math.round(r.in_stock_probability * 100)}%</td>
+         <td class="mono-note">${esc(r.why)}${r.from_rules ? ` · rules file sets stock on hand + on order to ${num(r.position)}` : ""}${r.calibrated ? "" : " · uncalibrated band"}</td>`;
+    return `<tr${on ? "" : ' class="ens-off"'}>
+      <td><input type="checkbox" class="elig-checkbox" data-action="plan-include" data-id="${esc(m.id)}" ${on ? "checked" : ""}
+                 aria-label="Include ${esc(m.name)}" ${m.has_forecast ? "" : "disabled"}></td>
+      <td><b>${esc(m.name)}</b><br><span class="mono-note">${esc(m.target_column || "")}${m.origin ? ` · forecast from ${esc(m.origin)}` : ""}${m.has_forecast ? ` · ${m.horizon} periods` : ""}</span></td>
+      <td>${cell("on_hand")}</td><td>${cell("on_order")}</td>${result}</tr>`;
+  }).join("");
+  return `
+    ${predictSteps(43)}
+    <div class="card">
+      <h1 class="dv" style="margin:0">Plan orders</h1>
+      <div class="mono-note">Layer L6 · order quantities from each saved model's latest forecast (newsvendor). Nothing is forecast again here.</div>
+
+      <div class="plan-settings">
+        ${field("stockout_cost", "Stockout cost per unit")}
+        ${field("holding_cost", "Holding cost per unit")}
+        ${field("cover_periods", "Periods an order must cover", "1", "lead time + review period")}
+        ${field("moq", "Minimum order", "1")}
+        ${field("pack_size", "Pack size", "1")}
+        ${field("error_correlation", "Error correlation across periods", "0.1", "0 = independent · 1 = move together")}
+        <div class="plan-target">
+          <div class="mono-note">Target = stockout ÷ (stockout + holding)</div>
+          <div class="plan-target-value">${cr != null ? `P${Math.round(cr * 100)} · in stock ${Math.round(cr * 100)}% of the time` : "—"}</div>
+        </div>
+      </div>
+      ${pl.error ? `<div class="banner error" style="margin-top:10px">${esc(pl.error)}</div>` : ""}
+
+      <div class="pill-row" style="margin:12px 0">
+        <label class="pill ghost" style="cursor:pointer">Upload rules CSV
+          <input type="file" accept=".csv,text/csv" data-action="plan-rules" style="display:none"></label>
+        ${pl.rules ? `<span class="mono-note">${esc(pl.rules.name)} — overrides typed values for the models it names</span>
+          <button class="pill ghost" data-action="plan-rules-clear">Remove</button>` : `<span class="mono-note">optional · columns: model, ${esc((pl.ruleColumns || []).join(", "))}</span>`}
+      </div>
+      ${res && res.problems && res.problems.length ? `<div class="banner warn">${res.problems.map((p) => `<div>${esc(p)}</div>`).join("")}</div>` : ""}
+
+      <div class="elig-table-wrap"><table class="elig-table">
+        <thead><tr><th>Use</th><th>Model</th><th>On hand</th><th>On order</th><th>Demand P50 over cover</th>
+          <th>Target stock</th><th>Order</th><th>In stock</th><th>Why</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="9" class="mono-note">No saved models yet — save one at step 35.</td></tr>`}</tbody>
+      </table></div>
+
+      <div class="foot-row">
+        <span>Total to order: <b class="mono">${res ? num(res.total_order) : "—"}</b> units
+          <span class="mono-note">· expected shortage + holding cost ${res ? num(res.total_expected_cost, 2) : "—"}</span></span>
+        <button class="pill dark" data-action="plan-download" ${res && res.rows && res.rows.length ? "" : "disabled"}>Download plan (CSV)</button>
+      </div>
+      <div class="subtle" style="margin-top:8px">Demand over the cover period sums the forecast; its spread comes from the calibrated P10–P90 (layer L5) when the model has it, otherwise from the model's own band, marked "uncalibrated". Expected costs assume normal demand.</div>
+    </div>`;
+}
+
 function renderPredictRun() {
   const picked = (state.savedModels || []).find((m) => m.id === state.predictModelId) || null;
   const up = state.predictUpload;
@@ -11354,6 +11471,7 @@ function handleAction(action, el, e) {
       if (state.savedModels === null) loadSavedModels();
       state.screen = target;
       render();
+      if (target === 43) loadPlan();
       break;
     }
     case "predict-pick":
@@ -11674,6 +11792,42 @@ function handleAction(action, el, e) {
     }
     case "ens-auto":
       setEnsembleMembers(null);
+      break;
+    case "plan-setting":
+      if (state.plan) { state.plan.settings[el.dataset.key] = el.value === "" ? 0 : Number(el.value); recomputePlan(); }
+      break;
+    case "plan-item":
+      if (state.plan) {
+        const it = state.plan.items[el.dataset.id] || (state.plan.items[el.dataset.id] = {});
+        it[el.dataset.key] = el.value === "" ? null : Number(el.value);
+        recomputePlan();
+      }
+      break;
+    case "plan-include":
+      if (state.plan) {
+        if (state.plan.include.has(el.dataset.id)) state.plan.include.delete(el.dataset.id);
+        else state.plan.include.add(el.dataset.id);
+        recomputePlan();
+      }
+      break;
+    case "plan-rules":
+      if (state.plan && el.files && el.files[0]) {
+        const file = el.files[0];
+        file.text().then((text) => { state.plan.rules = { name: file.name, text }; recomputePlan(); });
+      }
+      break;
+    case "plan-rules-clear":
+      if (state.plan) { state.plan.rules = null; recomputePlan(); }
+      break;
+    case "plan-download":
+      if (state.plan && state.plan.result) {
+        const blob = new Blob([state.plan.result.csv], { type: "text/csv" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "order_plan.csv";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
       break;
     case "online-mode":
       updateOnline(el.dataset.model, { mode: el.dataset.mode });

@@ -279,7 +279,7 @@ MILP plans satisfy every constraint (asserted) and report expected cost.
 | **M2** ✅ | L5 intervals | P10/P50/P90 in every bundle |
 | **M3** ✅ | L2 ensemble | an `Ensemble` candidate competing in 30–35 |
 | **M4** ✅ | P0.4 + L3 | re-weighting after deployment (shares work with roadmap step 37) |
-| **M5** | L6 stage 1 | order quantities from costs |
+| **M5** ✅ | L6 stage 1 | order quantities from costs |
 | **M6** | L4 hierarchy | coherent multi-level forecasts |
 | **M7** | L6 stage 2 | constrained plans |
 

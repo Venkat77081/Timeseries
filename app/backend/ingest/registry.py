@@ -615,6 +615,54 @@ def _history_tail(work: Path, data_name: str, points: int) -> list[dict]:
         return []
 
 
+def bundle_offsets(folder: Path) -> dict | None:
+    """Layer L5's per-horizon error quantiles shipped in this bundle, if the
+    run had them: the ensemble's own (weights.json) or a single model's
+    (preprocessing.json)."""
+    bundle = folder / "bundle.zip"
+    if not bundle.is_file():
+        return None
+    try:
+        with zipfile.ZipFile(bundle) as zf:
+            names = zf.namelist()
+            if "artifacts/weights.json" in names:
+                spec = json.loads(zf.read("artifacts/weights.json"))
+                return (spec.get("intervals") or {}).get("offsets")
+            if "artifacts/preprocessing.json" in names:
+                prep = json.loads(zf.read("artifacts/preprocessing.json"))
+                return (prep.get("intervals") or {}).get("offsets")
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def save_last_forecast(model_id: str, result: dict, mode: str) -> None:
+    """Keep the most recent forecast with the model, for the Plan step
+    (layer L6): planning reads what was actually forecast rather than
+    forecasting again."""
+    folder = _folder(model_id)
+    if folder is None or not result.get("ok"):
+        return
+    tail = result.get("history_tail") or []
+    record = {
+        "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "mode": mode, "origin": tail[-1]["date"] if tail else None,
+        "rows": result.get("rows") or [], "offsets": bundle_offsets(folder),
+    }
+    (folder / "last_forecast.json").write_text(json.dumps(record, default=float), "utf-8")
+
+
+def last_forecast(model_id: str) -> dict | None:
+    folder = _folder(model_id)
+    path = folder / "last_forecast.json" if folder else None
+    if path is None or not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def read_actuals(model_id: str, data_path: str | Path) -> dict[str, float]:
     """{YYYY-MM-DD: value} of the target in an uploaded file, for scoring
     forecasts issued earlier (layer L3). Dates are read the way the app
