@@ -306,6 +306,8 @@ const state = {
   // Phase E2 — model eligibility (steps 19-21)
   eligibility: null, // last GET /eligibility response
   layers: null, // last GET /layers response: [{id, code, name, enabled, implemented, blocked_reason, ...}]
+  layerGroupKeys: [], // group key columns, for layer L4's level picker
+  hierarchy: null, // layer L4: {jobId, progress, result, error, forward}
   layersError: null, // a refused toggle, shown on the layers screen
   eligibilityConfigOpen: false,
   // Phase F — ML feature engineering (steps 22-27)
@@ -1759,7 +1761,9 @@ async function finishPhaseE() {
 // ------------------------------------------------- Optimisation layers (step 18.5)
 async function loadLayers() {
   try {
-    state.layers = (await api(`/api/files/${state.fileId}/layers`)).layers;
+    const lj = await api(`/api/files/${state.fileId}/layers`);
+    state.layers = lj.layers;
+    state.layerGroupKeys = lj.group_keys || [];
     state.layersError = null;
   } catch (err) {
     state.fatalError = err.message;
@@ -1778,6 +1782,7 @@ async function toggleLayer(id) {
       body: JSON.stringify({ layers: { [id]: { enabled: !layer.enabled } } }),
     });
     state.layers = data.layers;
+    state.layerGroupKeys = data.group_keys || state.layerGroupKeys;
     state.layersError = null;
     // Step 20's rows depend on this (L1 adds hybrid rows).
     state.eligibility = null;
@@ -1822,6 +1827,7 @@ function renderLayersScreen() {
         </div>
         <p class="subtle" style="margin:10px 0 0">${esc(LAYER_BLURBS[l.id] || "")}</p>
         ${blocked ? `<div class="layer-blocked">${esc(l.blocked_reason)}</div>` : ""}
+        ${l.id === "hierarchy" && !blocked ? renderLevelPicker(l) : ""}
       </section>`;
   }).join("");
   return `
@@ -1842,12 +1848,141 @@ function renderLayersScreen() {
     </div>`;
 }
 
+/** Layer L4's levels: which group-key columns sit above the series, top
+ *  first (in group-key order). Total is always on top; the full key is
+ *  always the bottom, so not every column can be ticked. */
+function renderLevelPicker(l) {
+  const keys = state.layerGroupKeys || [];
+  if (keys.length < 2) {
+    return `<div class="mono-note" style="margin-top:8px">Levels: Total → series. Add a second group key at step 5 (e.g. category before sku) to get a middle level.</div>`;
+  }
+  const chosen = new Set((l.settings && l.settings.levels) || []);
+  const path = ["Total", ...keys.filter((k) => chosen.has(k)), "series"].join(" → ");
+  return `
+    <div style="margin-top:10px">
+      <div class="mono-note">Upper levels (group keys, top first):</div>
+      <div class="pill-row" style="margin-top:4px">
+        ${keys.slice(0, -1).map((k) => `<label class="mono-note"><input type="checkbox" data-action="layer-level" data-key="${esc(k)}"
+            ${chosen.has(k) ? "checked" : ""} ${state.busy ? "disabled" : ""}> ${esc(k)}</label>`).join("")}
+      </div>
+      <div class="mono-note" style="margin-top:4px">Hierarchy: <b>${esc(path)}</b></div>
+    </div>`;
+}
+
+async function setHierarchyLevels(levels) {
+  state.busy = true;
+  render();
+  try {
+    const data = await api(`/api/files/${state.fileId}/layers`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ layers: { hierarchy: { levels } } }),
+    });
+    state.layers = data.layers;
+    state.hierarchy = null;
+  } catch (err) {
+    state.layersError = err.message;
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+// ------------------------------------------------- layer L4 on the panel fit screen
+let layersRequested = false;
+function renderHierarchyCard() {
+  if (!state.layers && state.fileId && !layersRequested) { layersRequested = true; loadLayers(); }
+  const layer = (state.layers || []).find((l) => l.id === "hierarchy");
+  if (!layer || !layer.enabled) return "";
+  const h = state.hierarchy || {};
+  const r = h.result;
+  const n = (v) => (v == null ? "—" : v.toFixed(2));
+  let table = "";
+  if (r) {
+    const methods = r.methods_order || [];
+    const levelLabel = (lv) => (lv === "series" ? "Series (bottom)" : lv === "Total" ? "Total" : `By ${lv}`);
+    const best = (lv) => Math.min(...methods.map((m) => r.methods[m][lv] ?? Infinity));
+    table = `
+      <div class="elig-table-wrap" style="margin-top:10px"><table class="elig-table">
+        <thead><tr><th>Level</th><th>Each level on its own</th>
+          ${methods.map((m) => `<th>${esc(r.method_labels[m])}${r.method === m ? " ✓" : ""}</th>`).join("")}</tr></thead>
+        <tbody>${r.levels.map((lv) => `<tr><td><b>${esc(levelLabel(lv))}</b></td><td>${n(r.base[lv])}</td>
+          ${methods.map((m) => {
+            const v = r.methods[m][lv];
+            const worse = v != null && r.base[lv] != null && v > r.base[lv];
+            return `<td class="${v === best(lv) ? "ok" : ""}">${n(v)}${worse ? ` <span class="mono-note bad">worse</span>` : ""}</td>`;
+          }).join("")}</tr>`).join("")}
+          <tr><td><b>Mean over levels</b></td><td>${n(r.base_overall)}</td>
+            ${methods.map((m) => `<td><b>${n(r.overall[m])}</b></td>`).join("")}</tr>
+        </tbody></table></div>
+      <div class="mono-note" style="margin-top:6px">Honest MASE per level (each fold reconciled using only earlier folds; lower is better).
+        ${r.method_auto ? "Picked" : "Pinned to"} <b>${esc(r.method_labels[r.method])}</b>${
+          r.method_auto && r.best_method !== r.method ? ` — within 0.5% of the best (${esc(r.method_labels[r.best_method])}), so the simpler method is kept` : ""}.
+        Upper levels are forecast with ETS; each series uses its best step 30 model.</div>
+      ${r.beats_base ? `<div class="banner ok" style="margin-top:8px">The levels now add up <b>and</b> are more accurate on average (${n(r.overall[r.method])} vs ${n(r.base_overall)}).</div>`
+        : `<div class="banner warn" style="margin-top:8px">The levels now add up, but on this data that costs a little accuracy on average (${n(r.overall[r.method])} vs ${n(r.base_overall)} on their own). Use it when coherent plans matter more than the last bit of accuracy.</div>`}`;
+  }
+  const fwd = h.forward;
+  return `
+    <div class="card" style="margin-top:14px">
+      <div class="title-row">
+        <div>
+          <h3 style="margin:0">Make levels add up <span class="mono-note">(layer L4)</span></h3>
+          <div class="mono-note">Reconciles every level so series add up to each group and to the total, then shows per level whether it helped.</div>
+        </div>
+        <button class="pill dark" data-action="hierarchy-run" ${h.jobId || state.busy ? "disabled" : ""}>
+          ${h.jobId ? `reconciling… ${h.progress && h.progress.total ? Math.round(100 * h.progress.current / h.progress.total) + "%" : ""}` : r ? "Run again" : "Reconcile levels"}</button>
+      </div>
+      ${h.error ? `<div class="banner error" style="margin-top:8px">${esc(h.error)}</div>` : ""}
+      ${table}
+      ${r ? `<div class="pill-row" style="margin-top:10px">
+        <button class="pill ghost" data-action="hierarchy-forward" ${state.busy ? "disabled" : ""}>Reconciled forward forecast (after step 34)</button>
+        ${fwd ? `<span class="mono-note">${fwd.dates.length} dates × ${fwd.nodes.length} nodes · method ${esc(r.method_labels[fwd.method])}</span>
+          <button class="pill ghost" data-action="hierarchy-download">Download CSV</button>` : ""}
+      </div>` : ""}
+    </div>`;
+}
+
+async function runHierarchy() {
+  state.hierarchy = { ...(state.hierarchy || {}), error: null, progress: null };
+  try {
+    const { job_id } = await api(`/api/files/${state.fileId}/hierarchy/start`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    state.hierarchy.jobId = job_id;
+    render();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const st = await api(`/api/files/${state.fileId}/hierarchy/status?job_id=${job_id}`);
+      state.hierarchy.progress = st.progress;
+      if (st.status === "running") { render(); continue; }
+      state.hierarchy.jobId = null;
+      if (st.status === "done" && st.result && !st.result.error) state.hierarchy.result = st.result;
+      else state.hierarchy.error = (st.result && st.result.error) || st.error || "reconciliation failed";
+      break;
+    }
+  } catch (err) {
+    state.hierarchy.jobId = null;
+    state.hierarchy.error = err.message;
+  }
+  render();
+}
+
+async function loadHierarchyForward() {
+  try {
+    state.hierarchy.forward = await api(`/api/files/${state.fileId}/hierarchy/forecast`);
+    state.hierarchy.error = null;
+  } catch (err) {
+    state.hierarchy.error = err.message;
+  }
+  render();
+}
+
 const LAYER_BLURBS = {
   hybrid: "Tree models also get a hybrid row: a trend line fitted on each fold's training rows, and the tree learns what the trend misses. The forecast adds the two, so it keeps following a trend instead of flattening out.",
   intervals: "Prediction bands built from each model's real validation errors at every horizon, reported as P10 / P50 / P90.",
   ensemble: "Blends models with weights that are at least 0, add to 1 and are capped, picked automatically with a manual override.",
   online: "After deployment, moves weight toward the models that were right recently each time new actuals arrive.",
-  hierarchy: "Forecasts every level of a hierarchy and reconciles them so the levels add up.",
+  hierarchy: "Forecasts every level of the hierarchy your group keys form (e.g. Total → category → sku) and adjusts them so the levels add up exactly. Shown per level, including where it got worse.",
   decision: "Turns calibrated forecasts and your costs into order quantities.",
 };
 
@@ -8021,6 +8156,7 @@ function renderScreen16() {
       + renderFitAllTable(fitSeriesBody)
       + renderPooledResultsTable()
       + renderHeadToHeadTable()
+      + renderHierarchyCard()
       + tail;
   }
   // Before a run and while one is running the screen is a single card:
@@ -11782,6 +11918,28 @@ function handleAction(action, el, e) {
       break;
     case "layer-toggle":
       toggleLayer(el.dataset.id);
+      break;
+    case "layer-level": {
+      const l = (state.layers || []).find((x) => x.id === "hierarchy");
+      const cur = new Set((l && l.settings && l.settings.levels) || []);
+      if (cur.has(el.dataset.key)) cur.delete(el.dataset.key); else cur.add(el.dataset.key);
+      setHierarchyLevels((state.layerGroupKeys || []).filter((k) => cur.has(k)));
+      break;
+    }
+    case "hierarchy-run":
+      runHierarchy();
+      break;
+    case "hierarchy-forward":
+      loadHierarchyForward();
+      break;
+    case "hierarchy-download":
+      if (state.hierarchy && state.hierarchy.forward) {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([state.hierarchy.forward.csv], { type: "text/csv" }));
+        a.download = "reconciled_forecast.csv";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
       break;
     case "ens-toggle": {
       const row = (state.fitResult?.rows || []).find((r) => r.model === "Ensemble");

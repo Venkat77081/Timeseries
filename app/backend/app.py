@@ -179,6 +179,7 @@ from ingest.hybrid import HYBRID_VARIANT, fit_trend as fit_hybrid_trend, future_
 from ingest import ensemble as ens
 from ingest import online
 from ingest import decision
+from ingest import hierarchy as hier
 from ingest.bundle import build_ensemble_bundle
 from ingest.intervals import band as interval_band, calibrate as calibrate_intervals, coverage as interval_coverage, pinball
 
@@ -362,6 +363,7 @@ _MODEL_RESULT_KEYS = (
     "fit_all", "fit_all_job", "fit_jobs", "fit_results",
     "tune_all", "tune_all_job", "tune_jobs", "tune_results", "panel_tune_results",
     "refit_jobs", "refit_results", "refit_state", "panel_refit_failed", "panel_refit_job",
+    "hierarchy_result", "hierarchy_job",
     "download_selection", "force_enabled",
 )
 
@@ -2346,8 +2348,8 @@ LAYER_DEFS = {
                  "implemented": True, "needs": None},
     "online": {"code": "L3", "name": "Keep re-weighting after deploy", "where": "Predict",
                "implemented": True, "needs": "ensemble"},
-    "hierarchy": {"code": "L4", "name": "Make levels add up", "where": "step 5 + after step 30",
-                  "implemented": False, "needs": "levels"},
+    "hierarchy": {"code": "L4", "name": "Make levels add up", "where": "group keys + after step 30",
+                  "implemented": True, "needs": "panel"},
     "decision": {"code": "L6", "name": "Turn forecasts into orders", "where": "Plan, after Predict",
                  "implemented": True, "needs": "intervals"},
 }
@@ -2369,29 +2371,39 @@ def _layers_config(session: dict) -> dict:
 
 
 def _layer_on(session: dict, layer: str) -> bool:
-    return bool(_layers_config(session)[layer]["enabled"]) and LAYER_DEFS[layer]["implemented"]
+    cfg = _layers_config(session)
+    return bool(cfg[layer]["enabled"]) and _layer_blocker(cfg, layer, session) is None
 
 
-def _layer_blocker(cfg: dict, layer: str) -> str | None:
+def _layer_blocker(cfg: dict, layer: str, session: dict | None = None) -> str | None:
     """Why this layer cannot be switched on right now, or None."""
     d = LAYER_DEFS[layer]
     if not d["implemented"]:
         return "Not built yet — planned in a later milestone."
     needs = d["needs"]
-    if needs == "levels" and not cfg["hierarchy"].get("levels"):
-        return "Declare hierarchy levels at step 5 first."
-    if needs and needs != "levels" and not cfg[needs]["enabled"]:
+    if needs == "panel":
+        confirmed = (session or {}).get("confirmed") or {}
+        if not confirmed.get("group_keys"):
+            return "Needs more than one series: set group key columns (e.g. category, sku) at step 5."
+        if session.get("cleaning_report") is not None and _target_aggregation(session) != "sum":
+            return ("Levels only add up for a summed target; this target is combined by "
+                    f"'{_target_aggregation(session)}' at step 7.")
+        return None
+    if needs and not cfg[needs]["enabled"]:
         return f"Needs {LAYER_DEFS[needs]['code']} ({LAYER_DEFS[needs]['name']}) switched on."
     return None
 
 
 def _layers_json(session: dict) -> dict:
     cfg = _layers_config(session)
+    group_keys = list(((session.get("confirmed") or {}).get("group_keys")) or [])
     return {"layers": [
-        {"id": k, **LAYER_DEFS[k], "enabled": bool(cfg[k]["enabled"]) and _layer_blocker(cfg, k) is None,
-         "blocked_reason": _layer_blocker(cfg, k), "settings": {x: y for x, y in cfg[k].items() if x != "enabled"}}
+        {"id": k, **LAYER_DEFS[k],
+         "enabled": bool(cfg[k]["enabled"]) and _layer_blocker(cfg, k, session) is None,
+         "blocked_reason": _layer_blocker(cfg, k, session),
+         "settings": {x: y for x, y in cfg[k].items() if x != "enabled"}}
         for k in LAYER_DEFS
-    ]}
+    ], "group_keys": group_keys}
 
 
 @app.get("/api/files/<file_id>/layers")
@@ -2422,9 +2434,16 @@ def update_layers(file_id):
         if not isinstance(update, dict):
             return error(f"Settings for {layer!r} must be an object.")
         cfg[layer] = {**cfg[layer], **update}
+    levels = cfg["hierarchy"].get("levels") or []
+    group_keys = list(((session.get("confirmed") or {}).get("group_keys")) or [])
+    if not isinstance(levels, list) or any(c not in group_keys for c in levels):
+        return error(f"hierarchy levels must be group key columns: {group_keys}.")
+    if group_keys and set(levels) == set(group_keys):
+        return error("The levels cannot use every group key: the full key is already the bottom level.")
+    cfg["hierarchy"]["levels"] = [c for c in group_keys if c in levels]
     for layer in LAYER_DEFS:
         if cfg[layer]["enabled"]:
-            reason = _layer_blocker(cfg, layer)
+            reason = _layer_blocker(cfg, layer, session)
             if reason and layer in changes:
                 return error(f"{LAYER_DEFS[layer]['name']}: {reason}")
             if reason:
@@ -3786,11 +3805,17 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
     oof: dict[str, dict[str, list]] = {}
     oof_scale: dict[int, float] = {}   # fold -> in-sample naive MAE (the MASE denominator)
 
-    def _record_oof(key: str, fold_index: int, pos, y_true, y_pred, stride: int) -> None:
+    def _record_oof(key: str, fold_index: int, pos, y_true, y_pred, stride: int, base: int = 0) -> None:
         step = max(1, h * max(1, int(stride or 1)))
-        entry = oof.setdefault(key, {"fold": [], "position": [], "horizon": [], "y_true": [], "y_pred": []})
+        entry = oof.setdefault(key, {"fold": [], "position": [], "horizon": [], "y_true": [], "y_pred": [],
+                                     "date": []})
         for p_, yt, yp in zip(np.asarray(pos).tolist(), np.asarray(y_true, dtype=float).tolist(),
                               np.asarray(y_pred, dtype=float).tolist()):
+            # The calendar date of this point, so other series (layer L4's
+            # upper levels) can be lined up with it.
+            row = base + int(p_)
+            entry["date"].append(str(pd.Timestamp(pre_test_dates.iloc[row]).date())
+                                 if 0 <= row < len(pre_test_dates) else None)
             entry["fold"].append(int(fold_index))
             entry["position"].append(int(p_))
             entry["horizon"].append(int(p_) % step + 1)
@@ -3837,7 +3862,7 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
         bench_at[b_pos] = b_mean
         bench_key = f"{BENCHMARK}::benchmark"
         fold_results[bench_key].append(bench_metrics)
-        _record_oof(bench_key, fold.index, b_pos, y_true, b_mean, _bs)
+        _record_oof(bench_key, fold.index, b_pos, y_true, b_mean, _bs, fold.train_periods)
         benchmark_mase_this_fold = bench_metrics.mase
         step_count += 1
         progress_cb(step_count, total_steps, f"fold {fold.index}/{len(folds)} · {BENCHMARK}")
@@ -3863,7 +3888,7 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
                                              None, benchmark_mase_this_fold, fold.index,
                                              y_bench=bench_at[pos])
                 fold_results[key].append(fold_metrics)
-                _record_oof(key, fold.index, pos, y_true_all[pos], mean_arr, stride)
+                _record_oof(key, fold.index, pos, y_true_all[pos], mean_arr, stride, fold.train_periods)
                 origin_info[key] = {"n_origins": n_org, "stride": stride, "points": int(pos.size)}
                 _record_fit(key, info, fold.index)
             except Exception as exc:  # noqa: BLE001 - one model's failure shouldn't sink the whole run
@@ -7396,6 +7421,194 @@ def _ensure_online(folder, model_id: str) -> None:
         online.init(folder, {m["key"]: m["weight"] for m in spec["members"]}, mode="off")
     except Exception:  # noqa: BLE001 - not an ensemble bundle
         pass
+
+
+# --------------------------------------------------------------------------
+# Layer L4: make the levels of a hierarchy add up. See ingest/hierarchy.py.
+# --------------------------------------------------------------------------
+def _hier_node_series(session: dict, node: dict, pre_test_only: bool = True) -> pd.Series:
+    """A node's target summed over its series, indexed by date."""
+    confirmed = session["confirmed"]
+    df = session["cleaned_df"]
+    target = pd.to_numeric(_resolved_target(session), errors="coerce")
+    frame = pd.DataFrame({"d": pd.to_datetime(df[confirmed["date_column"]]), "y": target})
+    keys = df[confirmed["group_keys"]].astype(str).agg("|".join, axis=1)
+    mask = keys.isin(node["members"])
+    if pre_test_only:
+        _, labels = _compute_split(session)
+        mask &= (labels != "test").to_numpy()
+    return frame[mask.to_numpy()].groupby("d")["y"].sum(min_count=1).sort_index()
+
+
+def _naive_scale(y: pd.Series, m: int) -> float:
+    v = y.to_numpy(dtype=float)
+    lag = m if m > 1 and len(v) > m else 1
+    d = np.abs(v[lag:] - v[:-lag])
+    d = d[np.isfinite(d)]
+    return float(d.mean()) if len(d) else 0.0
+
+
+def _hier_upper_forecast(y: pd.Series, origin, h: int, m: int) -> dict:
+    """ETS on the node's history strictly before `origin`, h steps ahead,
+    keyed by the dates that follow in the node's own calendar."""
+    train = y[y.index < origin].dropna()
+    future = list(y.index[y.index >= origin][:h])
+    if len(train) < 3 or not future:
+        return {}
+    try:
+        variant = "seasonal" if m > 1 and len(train) >= 2 * m else "nonseasonal, damped"
+        fc = fit_forecast_ets(train.reset_index(drop=True), m, h, variant=variant)
+        vals = np.asarray(fc.mean, dtype=float)
+    except Exception:  # noqa: BLE001 - fall back to seasonal naive
+        vals = np.asarray(fit_forecast_seasonal_naive(train.reset_index(drop=True), m, h).mean, dtype=float)
+    return {str(pd.Timestamp(d).date()): float(v) for d, v in zip(future, vals[:len(future)])}
+
+
+def _run_hierarchy(job, progress_cb, session: dict, method: str = "auto"):
+    cfg = _layers_config(session)["hierarchy"]
+    confirmed = session["confirmed"]
+    options = list_series_options(session["cleaned_df"], confirmed["date_column"], confirmed["group_keys"])
+    fits = session.get("fit_results") or {}
+    missing = [o.label for o in options if o.key not in fits]
+    if missing:
+        return {"error": f"run steps 28-30 for every series first ({len(missing)} not fitted, e.g. {missing[0]})"}
+    structure = hier.build_structure([o.key for o in options], confirmed["group_keys"], cfg.get("levels") or [])
+    m = _split_params(session)["seasonal_period"]
+    h = _split_params(session)["horizon"]
+
+    # Bottom: each series' best validated model (by step 30 MASE).
+    bottom_pred, chosen = {}, {}
+    origins = set()
+    for o in options:
+        fit = fits[o.key]
+        rows = [r for r in fit.get("rows") or [] if not r.get("failed") and not r.get("is_benchmark")
+                and r["model"] != ens.ENSEMBLE_MODEL and r.get("mase") is not None]
+        rows = [r for r in rows if "date" in (fit.get("oof", {}).get(f"{r['model']}::{r['variant']}") or {})]
+        if not rows:
+            return {"error": f"series {o.label} has no validated model with dated forecasts; re-run step 29"}
+        best = min(rows, key=lambda r: r["mase"])
+        chosen[o.key] = f"{best['model']}::{best['variant']}"
+        e = fit["oof"][chosen[o.key]]
+        bottom_pred[o.key] = {(f, d): yp for f, d, yp in zip(e["fold"], e["date"], e["y_pred"]) if d and yp is not None}
+        origins |= {(f, d) for f, d, k in zip(e["fold"], e["date"], e["horizon"]) if k == 1 and d}
+
+    nodes = structure["nodes"]
+    series_by_node = {n["id"]: _hier_node_series(session, n) for n in nodes}
+    upper = [n for n in nodes if n["level"] != "series"]
+    upper_pred = {n["id"]: {} for n in upper}
+    total_steps = len(upper) * len(origins)
+    done = 0
+    for n in upper:
+        y = series_by_node[n["id"]]
+        for f, d in sorted(origins):
+            for date, v in _hier_upper_forecast(y, pd.Timestamp(d), h, m).items():
+                upper_pred[n["id"]].setdefault((f, date), v)
+            done += 1
+            if done % 10 == 0:
+                progress_cb(done, total_steps, f"forecasting upper levels · {n['label']}")
+
+    keys = sorted(set.intersection(*[set(v) for v in bottom_pred.values()],
+                                   *[set(v) for v in upper_pred.values()]))
+    actual_by_node = {nid: {str(pd.Timestamp(d).date()): v for d, v in s.items()} for nid, s in series_by_node.items()}
+    points = [(f, d) for f, d in keys if all(np.isfinite(actual_by_node[n["id"]].get(d, np.nan)) for n in nodes)]
+    if len(points) < 10:
+        return {"error": "too few validation dates shared by every level to reconcile"}
+    base = np.array([[upper_pred[n["id"]][p] if n["level"] != "series" else bottom_pred[n["id"]][p]
+                      for n in nodes] for p in points])
+    actual = np.array([[actual_by_node[n["id"]][p[1]] for n in nodes] for p in points])
+    fold = np.array([p[0] for p in points])
+    scale = np.array([_naive_scale(series_by_node[n["id"]], m) for n in nodes])
+    try:
+        ev = hier.evaluate(structure, fold, base, actual, scale, method)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if ev.get("error"):
+        return ev
+    # The G that ships: the chosen method with errors from EVERY fold.
+    G = hier.g_matrix(structure["S"], ev["method"], actual - base)
+    return {
+        **ev, "method_labels": hier.METHOD_LABELS, "methods_order": list(hier.METHODS),
+        "nodes": [{k: v for k, v in n.items() if k != "filter"} for n in nodes],
+        "bottom_models": chosen, "levels_declared": cfg.get("levels") or [],
+        "G": G.tolist(), "S": structure["S"].tolist(),
+        "n_series": len(options), "n_nodes": len(nodes),
+    }
+
+
+@app.post("/api/files/<file_id>/hierarchy/start")
+def start_hierarchy(file_id):
+    session = require_session(file_id)
+    if not session:
+        return error("Unknown file_id.", 404)
+    if not _layer_on(session, "hierarchy"):
+        return error("Switch on layer L4 (Make levels add up) at step 18.5 first.")
+    method = (request.get_json(silent=True) or {}).get("method") or "auto"
+    if method != "auto" and method not in hier.METHODS:
+        return error(f"method must be auto or one of {list(hier.METHODS)}.")
+    job_id = jobs.start_job(_run_hierarchy, session, method)
+    session["hierarchy_job"] = job_id
+    return jsonify({"job_id": job_id})
+
+
+@app.get("/api/files/<file_id>/hierarchy/status")
+def hierarchy_status(file_id):
+    session = require_session(file_id)
+    if not session:
+        return error("Unknown file_id.", 404)
+    job = jobs.get_job(request.args.get("job_id") or session.get("hierarchy_job") or "")
+    if not job:
+        return error("Unknown job_id.", 404)
+    result = _job_status(session, job)
+    if result["status"] == "done" and isinstance(result.get("result"), dict) and not result["result"].get("error"):
+        session["hierarchy_result"] = result["result"]
+    return jsonify(result)
+
+
+@app.get("/api/files/<file_id>/hierarchy/forecast")
+def hierarchy_forecast(file_id):
+    """The reconciled FORWARD forecast for every node, after step 34:
+    each series' refitted forecast at the bottom, ETS on each upper node's
+    full history, then the G the validation run chose."""
+    session = require_session(file_id)
+    if not session:
+        return error("Unknown file_id.", 404)
+    res = session.get("hierarchy_result")
+    if not res:
+        return error("Run the reconciliation on the validation folds first.", 409)
+    refits = session.get("refit_results") or {}
+    nodes = res["nodes"]
+    bottom = [n for n in nodes if n["level"] == "series"]
+    fc = {}
+    for n in bottom:
+        out = refits.get(n["id"]) or {}
+        rows = next((r for r in out.get("results") or [] if not r.get("error") and r.get("recommended")), None) \
+            or next((r for r in out.get("results") or [] if not r.get("error")), None)
+        if not rows:
+            return error(f"refit series {n['label']} at step 34 first.", 409)
+        fc[n["id"]] = {row["date"]: row["mean"] for row in rows["forecast"]}
+    dates = sorted(set.intersection(*[set(v) for v in fc.values()]))
+    if not dates:
+        return error("the refitted series do not share forecast dates.", 409)
+    m = _split_params(session)["seasonal_period"]
+    for n in nodes:
+        if n["level"] == "series":
+            continue
+        y = _hier_node_series(session, n, pre_test_only=False)
+        y_ext = pd.concat([y, pd.Series(np.nan, index=pd.to_datetime(dates))])
+        fc[n["id"]] = _hier_upper_forecast(y_ext, pd.Timestamp(dates[0]), len(dates), m)
+    base = np.array([[fc[n["id"]].get(d, np.nan) for n in nodes] for d in dates])
+    if not np.isfinite(base).all():
+        return error("an upper level could not be forecast for every date.", 409)
+    S, G = np.array(res["S"]), np.array(res["G"])
+    rec = hier.reconcile(S, G, base)
+    lines = ["node,level,date,base,reconciled"]
+    out_nodes = []
+    for j, n in enumerate(nodes):
+        out_nodes.append({"id": n["id"], "label": n["label"], "level": n["level"],
+                          "base": [float(v) for v in base[:, j]], "reconciled": [float(v) for v in rec[:, j]]})
+        for i, d in enumerate(dates):
+            lines.append(f"\"{n['label']}\",{n['level']},{d},{base[i, j]:.4f},{rec[i, j]:.4f}")
+    return jsonify({"dates": dates, "method": res["method"], "nodes": out_nodes, "csv": "\n".join(lines) + "\n"})
 
 
 # --------------------------------------------------------------------------
