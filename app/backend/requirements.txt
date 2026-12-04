@@ -1,0 +1,13 @@
+flask>=3.1
+pandas>=2.2
+openpyxl>=3.1
+pyarrow>=16.0
+chardet>=5.2
+holidays>=0.40
+statsmodels>=0.15
+scikit-learn>=1.9
+xgboost>=3.2
+lightgbm>=4.5
+catboost>=1.2
+optuna>=4.0
+prophet>=1.4
