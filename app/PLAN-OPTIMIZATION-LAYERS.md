@@ -72,6 +72,15 @@ for their extra inputs (hierarchy columns; costs/constraints).
 the store once for both.
 
 ### P0.5 The rule every module obeys
+
+**With no layer switched on**, steps 28–35 run exactly as they do today
+(the only change is the leak fix in L1, decision 1). **With layers on**,
+the normal rows are always still there: step 30 and the 32–33 table list
+standard and layer rows side by side, with a "Source" column (Standard /
+L1 hybrid / L2 ensemble …), a filter (All · Standard only · With layers)
+and a summary line "best without layers vs. best with layers". The user
+ticks what to refit and export, from either group or both.
+
 **A module adds a candidate; it never silently replaces one.** Its output
 is a new row (e.g. `Ensemble`, `XGBoost · hybrid`) that goes through the
 same step 32 promotion gate and the hard floor against seasonal naive. If
@@ -280,7 +289,10 @@ number of series fitted.
 
 1. **Leak fix scope (M1):** remove today's leaking "detrended" variant
    even for users who do not switch L1 on? (Recommended: yes.)
-2. **Ensemble members (M3):** automatic by default, or always ask?
+2. ~~**Ensemble members (M3):** automatic by default, or always ask?~~
+   **Decided 2026-12-04:** automatic by default (eligible → beats seasonal
+   naive → de-duplicated → top 6 → weights may still be 0), with a manual
+   override: a tick box per model on the 30.5 screen, saved per series.
 3. **Online updates (M4):** automatic on every actuals upload, or
    proposed and confirmed by a person?
 4. **Hierarchy (M6):** which levels does your data really have (e.g.
