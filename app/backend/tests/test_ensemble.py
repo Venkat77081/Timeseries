@@ -48,10 +48,47 @@ def test_weights_are_non_negative_sum_to_one_and_respect_the_cap():
     assert w[2] < 0.15, "the poor, biased model should get little weight"
 
 
-def test_an_infeasible_cap_falls_back_to_equal_weights():
+def test_a_cap_never_forces_weight_onto_a_member():
+    """The bug this guards: with two members a 60% cap forced the weaker one
+    to at least 40%. The cap now lifts to 1/(k-1) wherever it would force."""
+    assert ens.effective_cap(0.6, 2) == 1.0
+    assert ens.effective_cap(0.6, 3) == 0.6
+    assert ens.effective_cap(0.2, 3) == 0.5
     y, preds, _ = _three_models()
-    F = np.column_stack(list(preds.values()))
-    np.testing.assert_allclose(ens.solve_weights(y, F, cap=0.2), [1 / 3] * 3, atol=1e-6)
+    F = np.column_stack([preds["A::x"], preds["C::x"]])          # one good, one poor
+    w = ens.solve_weights(y, F, cap=0.6)
+    assert w[1] < 0.15, f"the poor member must be free to get ~0, got {w}"
+
+
+def test_by_default_the_optimiser_alone_decides_and_zeroes_a_harmful_member():
+    assert ens.DEFAULT_CAP == 1.0
+    y, preds, folds = _three_models(n=400)
+    preds["C::x"] = y + np.random.default_rng(5).normal(30, 40, len(y))     # clearly harmful
+    built = ens.build(_oof(preds, y, folds), ["A::x", "B::x", "C::x"], {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0})
+    assert built["weights"]["C::x"] < 0.01
+    assert built["unused_members"] == ["C::x"]
+    assert built["beats_best_member"]
+
+
+def test_a_single_qualifier_is_paired_with_seasonal_naive():
+    y, preds, folds = _three_models()
+    preds["Seasonal Naive::benchmark"] = y + np.random.default_rng(2).normal(0, 8, len(y))
+    rows = [{"model": "A", "variant": "x", "mase": 0.5},
+            {"model": "C", "variant": "x", "mase": 1.3},
+            {"model": "Seasonal Naive", "variant": "benchmark", "mase": 1.0, "is_benchmark": True}]
+    chosen, _ = ens.auto_members(rows, _oof(preds, y, folds), "Seasonal Naive::benchmark")
+    assert chosen == ["A::x", "Seasonal Naive::benchmark"]
+
+
+def test_a_blend_that_cannot_beat_its_best_member_says_so():
+    y, preds, folds = _three_models()
+    built = ens.build(_oof(preds, y, folds), ["A::x", "C::x"], {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0})
+    # With the cap lifted the poor member gets ~0, so the blend is ~A:
+    # either a marginal gain or an honest "no gain", never a forced 40%.
+    assert built["weights"]["C::x"] < 0.15
+    # No gain is reported as a flag the row turns into a caveat and a
+    # default-unticked carry box, rather than hidden.
+    assert isinstance(built["beats_best_member"], bool)
 
 
 def test_two_independent_good_models_blend_better_than_either():

@@ -6,10 +6,11 @@ model is refitted here; choosing members and solving weights is pure
 arithmetic on those numbers, which is why the user can untick a member
 and see the weights re-solve instantly.
 
-Weights: minimise validation MAE of `F @ w` subject to w >= 0, sum(w) = 1,
-w <= cap (SLSQP). The cap stops one model from taking everything on a
-slightly better validation score; the simplex keeps every blended forecast
-inside the range of its members' forecasts.
+Weights: minimise validation MAE of `F @ w` subject to w >= 0, sum(w) = 1
+(SLSQP), so the optimiser decides each member's share and a member that
+does not help gets ~0. An optional cap (off by default) limits any single
+weight; the simplex keeps every blended forecast inside the range of its
+members' forecasts.
 
 Honesty: the score reported for the ensemble is EXPANDING-FOLD. Fold k is
 blended with weights solved on folds 1..k-1 only, so the weights never see
@@ -29,7 +30,11 @@ import numpy as np
 ENSEMBLE_MODEL = "Ensemble"
 ENSEMBLE_VARIANT = "weighted"
 MAX_MEMBERS = 6
-DEFAULT_CAP = 0.6
+# No cap by default: the optimiser decides every member's weight (>= 0,
+# sum 1) and gives a harmful member ~0 on its own. A cap is an optional
+# setting for anyone who wants forced diversity, and even then it never
+# forces weight onto a member (see `effective_cap`).
+DEFAULT_CAP = 1.0
 DUPLICATE_CORR = 0.98
 
 
@@ -53,13 +58,26 @@ def _matrix(oof: dict, keys: list[str], folds: set[int] | None = None):
     return fold, horizon, y, F
 
 
+def effective_cap(cap: float, k: int) -> float:
+    """The cap that can actually do its job for k members.
+
+    A cap exists to stop one model taking everything; it must never FORCE
+    weight onto a model. With two members a 60% cap guarantees the weaker
+    one at least 40% -- a real run blended ETS (0.98) with Ridge (2.97)
+    into 1.80 that way. max(cap, 1/(k-1)) lifts the cap whenever it would
+    force weight: no cap at k=2, 60% from k=3 up (where 1/(k-1) <= 0.5)."""
+    if k <= 2:
+        return 1.0
+    return max(float(cap), 1.0 / (k - 1))
+
+
 def solve_weights(y: np.ndarray, F: np.ndarray, cap: float = DEFAULT_CAP, loss: str = "mae") -> np.ndarray:
-    """Constrained weights. A cap below 1/k is infeasible; it is raised to
-    1/k (equal weights) rather than failing."""
+    """Constrained weights, with the cap lifted wherever it would force
+    weight onto a member (see `effective_cap`)."""
     k = F.shape[1]
     if k == 1:
         return np.ones(1)
-    cap = max(float(cap), 1.0 / k)
+    cap = effective_cap(cap, k)
     from scipy.optimize import minimize
 
     scale = float(np.mean(np.abs(y))) or 1.0
@@ -113,7 +131,37 @@ def auto_members(rows: list[dict], oof: dict, benchmark_key: str) -> tuple[list[
             left_out.append({"key": key, "reason": f"only the best {MAX_MEMBERS} are combined"})
         else:
             chosen.append(key)
+    # One qualifier only: blending it with seasonal naive is a cheap,
+    # well-known way to steady a forecast. It still has to earn its place:
+    # pruning and the no-gain check in `build` decide.
+    if len(chosen) == 1 and benchmark_key in oof:
+        chosen.append(benchmark_key)
     return chosen, left_out
+
+
+def _honest(oof, members, scale_by_fold, cap, loss):
+    """(ensemble MASE, per-member MASE, expanding-fold predictions, matrix)."""
+    fold, horizon, y, F = _matrix(oof, members)
+    position = _matrix.last_positions
+    pred = np.full(len(y), np.nan)
+    for f in sorted(set(fold.tolist()))[1:]:
+        past = fold < f
+        if past.sum() >= 5:
+            pred[fold == f] = F[fold == f] @ solve_weights(y[past], F[past], cap, loss)
+    scored = np.isfinite(pred)
+
+    def mase_over(p_):
+        vals = []
+        for f in sorted(set(fold[scored].tolist())):
+            sel = scored & (fold == f)
+            s = scale_by_fold.get(f) or scale_by_fold.get(str(f))
+            if s:
+                vals.append(float(np.mean(np.abs(y[sel] - p_[sel]))) / s)
+        return float(np.mean(vals)) if vals else None
+
+    return (mase_over(pred) if scored.any() else None,
+            {k: mase_over(F[:, i]) for i, k in enumerate(members)} if scored.any() else {},
+            pred, (fold, horizon, y, F, position, scored))
 
 
 def build(oof: dict, members: list[str], scale_by_fold: dict, cap: float = DEFAULT_CAP,
@@ -156,7 +204,13 @@ def build(oof: dict, members: list[str], scale_by_fold: dict, cap: float = DEFAU
     member_scores = {k: mase_over(F[:, i]) for i, k in enumerate(members)}
     ens_mase = mase_over(ens_pred)
     best_key = min(member_scores, key=lambda k: member_scores[k] if member_scores[k] is not None else np.inf)
+    gain = (ens_mase is not None and member_scores.get(best_key) is not None
+            and ens_mase < member_scores[best_key])
     return {
+        "beats_best_member": bool(gain),
+        # Members the optimiser gave (practically) nothing: they were picked
+        # but do not help, which is said rather than silently kept.
+        "unused_members": [k for k, w in zip(members, weights) if w < 0.01],
         "members": members,
         "weights": {k: round(float(w), 4) for k, w in zip(members, weights)},
         "raw_mase": ens_mase,
@@ -165,7 +219,7 @@ def build(oof: dict, members: list[str], scale_by_fold: dict, cap: float = DEFAU
         "best_member": best_key,
         "scored_folds": sorted(set(fold[scored].tolist())),
         "points": int(scored.sum()),
-        "cap": max(float(cap), 1.0 / len(members)),
+        "cap": effective_cap(cap, len(members)),
         "loss": loss,
         # Out-of-fold ensemble forecasts, for layer L5 and later layers.
         "oof": {

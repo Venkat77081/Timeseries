@@ -2438,7 +2438,9 @@ function applyFitResult(result) {
   } else {
     state.fitSelected = new Set((result.pre_ticked || []).filter((k) => tunableKeys.has(k)));
     state.fitCarry = new Set(
-      rows.filter((r) => !r.failed && !r.is_benchmark).map((r) => `${r.model}::${r.variant}`)
+      // An L2 ensemble that does not beat its own best member is shown but
+      // not carried by default: it would only add a weaker row at step 32.
+      rows.filter((r) => !r.failed && !r.is_benchmark && !r.no_gain).map((r) => `${r.model}::${r.variant}`)
     );
   }
   saveTickPlan();
@@ -7905,7 +7907,8 @@ function renderEnsemblePanel(fit) {
       <tr${on ? "" : ' class="ens-off"'}>
         <td><input type="checkbox" class="elig-checkbox" data-action="ens-toggle" data-key="${esc(k)}"
                    aria-label="Use ${esc(k)} in the ensemble" ${on ? "checked" : ""} ${state.busy ? "disabled" : ""}></td>
-        <td><b>${esc(k.replace("::", " · "))}</b>${!on && left[k] ? `<br><span class="mono-note">${esc(left[k])}</span>` : ""}</td>
+        <td><b>${esc(k.replace("::", " · "))}</b>${!on && left[k] ? `<br><span class="mono-note">${esc(left[k])}</span>` : ""}${
+          on && (e.unused_members || []).includes(k) ? `<br><span class="mono-note">not used by the optimiser (0%) — it does not help this blend</span>` : ""}</td>
         <td>${m != null ? m.toFixed(2) : "—"}</td>
         <td style="min-width:200px">
           <div class="ens-bar"><span style="width:${Math.round(w * 100)}%"></span></div>
@@ -7917,7 +7920,7 @@ function renderEnsemblePanel(fit) {
     ? `<div class="banner warn">${esc(row.error || "No ensemble")}</div>`
     : `<div class="mono-note">Ensemble MASE <b>${row.mase != null ? row.mase.toFixed(2) : "—"}</b>
          vs best member ${esc((e.best_member || "").replace("::", " · "))} <b>${e.best_member_mase != null ? e.best_member_mase.toFixed(2) : "—"}</b>
-         on the same points · weights ≥ 0, sum 1, each ≤ ${pct(e.cap || 0.6)} · ${esc((row.caveats || [])[0] || "")}</div>`;
+         on the same points · weights ≥ 0, sum 1${e.cap && e.cap < 1 ? `, each ≤ ${pct(e.cap)}` : ", chosen by the optimiser"} · ${esc((row.caveats || [])[0] || "")}</div>`;
   return `
     <div class="card" style="margin-top:14px">
       <div class="title-row">

@@ -2351,7 +2351,7 @@ LAYER_DEFS = {
 DEFAULT_LAYERS_CONFIG = {
     "hybrid": {"enabled": False, "trend": "ridge_fourier"},
     "intervals": {"enabled": False, "quantiles": [0.1, 0.5, 0.9], "method": "conformal"},
-    "ensemble": {"enabled": False, "loss": "mae", "max_weight": 0.6, "members": "auto"},
+    "ensemble": {"enabled": False, "loss": "mae", "max_weight": 1.0, "members": "auto"},
     "online": {"enabled": False, "rule": "hedge", "eta": 0.5, "floor": 0.05},
     "hierarchy": {"enabled": False, "levels": [], "method": "mint_shrink"},
     "decision": {"enabled": False, "problem": "newsvendor"},
@@ -4264,8 +4264,7 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
     chosen = ((session.get("ensemble_members") or {}).get(series_key or ""))
     members = [k for k in chosen if k in oof] if chosen is not None else auto
     candidates = sorted({f"{r['model']}::{r['variant']}" for r in rows
-                         if not r.get("failed") and not r.get("is_benchmark")
-                         and r["model"] != ens.ENSEMBLE_MODEL
+                         if not r.get("failed") and r["model"] != ens.ENSEMBLE_MODEL
                          and f"{r['model']}::{r['variant']}" in oof})
     base = {"model": ens.ENSEMBLE_MODEL, "variant": ens.ENSEMBLE_VARIANT, "family": "ensemble",
             "is_benchmark": False, "tunable": False, "fold_metrics": [], "caveats": []}
@@ -4294,6 +4293,13 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
         bench_raw = float(np.mean(vals)) if vals else None
     scaled = lambda v: _mase_vs_benchmark(v, bench_raw)  # noqa: E731
     best = built["best_member"]
+    caveats = [f"scored on folds {', '.join(str(f) for f in built['scored_folds'])} with weights "
+               f"from earlier folds only; members re-scored on the same points"]
+    if not built["beats_best_member"]:
+        caveats.insert(0, f"no gain over {best.replace('::', ' · ')} alone -- left unticked for step 32")
+    if built["unused_members"]:
+        caveats.insert(0, "the optimiser gave ~0% to " + ", ".join(k.replace("::", " · ") for k in built["unused_members"])
+                       + " -- it does not help this blend")
     return {
         **base, "failed": False,
         "fit_label": f"{len([w for w in built['weights'].values() if w > 0])} members"
@@ -4302,9 +4308,12 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
         "mae": built["mae"], "rmse": None, "mape": None, "smape": None, "skill": None,
         "bias_pct": None, "coverage_95": None, "fold_wins": None, "fold_total": None,
         "points_per_fold": built["points"], "low_evidence": False, "by_horizon_mase": None,
-        "caveats": [f"scored on folds {', '.join(str(f) for f in built['scored_folds'])} with weights "
-                    f"from earlier folds only; members re-scored on the same points"],
-        "ensemble": {**meta, "weights": built["weights"], "cap": built["cap"], "loss": built["loss"],
+        "caveats": caveats,
+        "no_gain": not built["beats_best_member"],
+        "ensemble": {**meta, "members": members, "left_out": left_out,
+                     "weights": built["weights"], "cap": built["cap"], "loss": built["loss"],
+                     "beats_best_member": built["beats_best_member"],
+                     "unused_members": built["unused_members"],
                      "member_mase": {k: scaled(v) for k, v in built["member_raw_mase"].items()},
                      "best_member": best, "best_member_mase": scaled(built["member_raw_mase"][best]),
                      "oof": built["oof"]},
