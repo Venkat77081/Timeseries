@@ -16,9 +16,13 @@ const railEl = document.getElementById("rail");
 const PIPELINE = [
   { phase: "A · Ingest", steps: [
     { n: 1,  label: "Upload file",            screen: 1 },
-    { n: 2,  label: "Parse settings",         screen: 2 },
-    { n: 3,  label: "Size & emptiness gate",  screen: 3 },
-    { n: 4,  label: "Column roles",           screen: 4 },
+    // Numbered as the backend modules are: parse.py is steps 2-3
+    // (encoding/delimiter, header row), gate.py step 4, roles.py step 5.
+    // The rail used to call the gate 3 and roles 4, leaving step 5 missing
+    // between "4 · Column roles" and "6 · Dtypes".
+    { n: "2–3", label: "Parse settings",      screen: 2 },
+    { n: 4,  label: "Size & emptiness gate",  screen: 3 },
+    { n: 5,  label: "Column roles",           screen: 4 },
   ]},
   { phase: "B · Clean", steps: [
     { n: 6,  label: "Dtypes",                 screen: 5 },
@@ -47,12 +51,15 @@ const PIPELINE = [
     { n: 21, label: "Branch select",          screen: 13 },
   ]},
   { phase: "F · Features", steps: [
-    { n: 22, label: "Candidate generation",   screen: 15 },
-    { n: 23, label: "Feature profiling",      screen: 15 },
-    { n: 24, label: "Cleaning",               screen: 15 },
-    { n: 25, label: "Pruning & VIF",          screen: 15 },
-    { n: 26, label: "Selection",              screen: 15 },
-    { n: 27, label: "Fold transformer",       screen: 15 },
+    // Matches features.py: 22 sets up the fold transformer, 23 generates,
+    // 24 profiles, 25 cleans (25.5 ratio re-check), 26 prunes (26.2 VIF)
+    // and selects, 27 reports the final fold matrices.
+    { n: 22, label: "Fold transformer setup", screen: 15 },
+    { n: 23, label: "Candidate generation",   screen: 15 },
+    { n: 24, label: "Feature profiling",      screen: 15 },
+    { n: 25, label: "Cleaning",               screen: 15 },
+    { n: 26, label: "Pruning, VIF & selection", screen: 15 },
+    { n: 27, label: "Final fold features",    screen: 15 },
   ]},
   { phase: "G · Model", steps: [
     { n: 28, label: "Shortlist",              screen: 16 },
@@ -4751,7 +4758,7 @@ function stepCardIntermittency() {
           <div class="mono-note">n_obs ${d.n_obs} · non_zero ${d.n_nonzero}</div>
           <div class="mono-note">ADI ${adiText} · CV² ${d.cv2 ?? "n/a — NaN, not inf"}</div>
           <div class="mono-note">observed_frac ${d.observed_frac}${d.low_confidence ? " < 0.90 → low confidence" : ""}</div>
-          <div class="subtle" style="margin-top:4px">step 24 owns the shortlist — this step emits the label only</div>
+          <div class="subtle" style="margin-top:4px">step 20's eligibility gate owns the label → model mapping — this step emits the label only</div>
         </div>
       </div>
       ${ambiguousTable}
@@ -5556,7 +5563,7 @@ function renderPrepareStep(screen) {
     step.n === 18 && inter && seas && seas.applicable
       && (inter.label === "Intermittent" || inter.label === "Lumpy") && seas.strength === "strong"
       ? `<div class="callout-blue"><b>${esc(inter.label)}</b> and strongly seasonal — two independent findings.
-           Croston-family methods carry no seasonal structure, so this combination goes to step 24 as a
+           Croston-family methods carry no seasonal structure, so this combination goes to step 20 as a
            flagged case rather than a default route.</div>`
       : "";
 
@@ -5583,7 +5590,7 @@ function renderPrepareStep(screen) {
       <div class="foot-row">
         <div style="display:flex;gap:10px;align-items:center">
           <button class="pill ghost" data-action="goto-screen" data-screen="${prev}">← Back</button>
-          <span class="subtle">Phase E reports. It never routes — step 24 owns the label → shortlist map.</span>
+          <span class="subtle">Phase E reports. It never routes — step 20's eligibility gate owns the label → model map.</span>
         </div>
         ${forward}
       </div>

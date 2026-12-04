@@ -158,3 +158,24 @@ def test_the_block_level_still_describes_the_block():
     size = result.rows_used // len(result.blocks)
     for i, block in enumerate(result.blocks):
         assert block.level == pytest.approx(float(used.iloc[i * size:(i + 1) * size].mean()), abs=1e-6)
+
+
+def test_gaps_in_the_train_target_do_not_shift_the_seasonal_phase():
+    """Recording outages stay NaN through step 13, and step 15's imputation
+    is not applied before step 18. Dropping the NaN before reading position
+    from row order used to shift every later value onto the wrong seasonal
+    position, shrinking the amplitude and flipping the mode."""
+    rng = np.random.default_rng(0)
+    t = np.arange(240)
+    clean = pd.Series(100 + 0.3 * t + 20 * np.sin(2 * np.pi * t / 12) + rng.normal(0, 1, len(t)))
+    gappy = clean.copy()
+    for start in (40, 100, 170):
+        gappy.iloc[start:start + 5] = np.nan
+
+    base = assess_seasonality(clean, 12)
+    result = assess_seasonality(gappy, 12)
+
+    assert result.mode == base.mode == "additive"
+    assert result.strength == "strong"
+    for a, b in zip(result.blocks, base.blocks):
+        assert a.amplitude == pytest.approx(b.amplitude, rel=0.05)

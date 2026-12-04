@@ -8,7 +8,7 @@ no leakage risk and may sit either side of the split." Everything from
 step 14 on is fitted on train only.
 
 Step 14 — intermittency diagnosis (Syntetos-Boylan quadrants). Emits a
-label only; step 24 (out of scope here) owns the label -> model-family
+label only; step 20 (eligibility.py) owns the label -> model-family
 shortlist so that mapping exists in exactly one place.
 """
 from __future__ import annotations

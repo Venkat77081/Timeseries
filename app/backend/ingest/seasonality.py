@@ -77,8 +77,14 @@ def _detrended(block: pd.Series, m: int) -> np.ndarray:
     cycles = n // m if m > 1 else 0
     if cycles < 2:
         return y
-    cycle_means = np.array([y[i * m:(i + 1) * m].mean() for i in range(cycles)], dtype=float)
-    centres = np.arange(cycles, dtype=float) * m + (m - 1) / 2
+    # NaN-aware: a gap stays in place (so every value keeps its seasonal
+    # position) and a cycle with no observations at all drops out of the fit.
+    chunks = [y[i * m:(i + 1) * m] for i in range(cycles)]
+    keep = [i for i, c in enumerate(chunks) if np.isfinite(c).any()]
+    if len(keep) < 2:
+        return y
+    cycle_means = np.array([np.nanmean(chunks[i]) for i in keep], dtype=float)
+    centres = np.array(keep, dtype=float) * m + (m - 1) / 2
     centred = centres - centres.mean()
     denom = float((centred ** 2).sum())
     if denom == 0:
@@ -98,8 +104,19 @@ def _coefficient_of_variation(values: list[float]) -> float:
 
 def assess_seasonality(train_target: pd.Series, seasonal_period: int, n_blocks: int = N_BLOCKS) -> SeasonalityResult:
     m = max(1, int(seasonal_period))
-    valid = train_target.dropna().reset_index(drop=True)
-    n = len(valid)
+    # Keep gaps IN PLACE. Seasonal position is read from row order below,
+    # so dropping NaN first would shift every value after a gap onto the
+    # wrong position -- three 5-period outages in a clean monthly sine were
+    # enough to cut the measured amplitude from ~40 to ~13 and flip the
+    # verdict to "multiplicative". Leading/trailing NaN carry no position
+    # information and are trimmed.
+    series = pd.to_numeric(train_target, errors="coerce").reset_index(drop=True).astype(float)
+    observed = series.notna()
+    n = int(observed.sum())
+    if n:
+        first = int(observed.idxmax())
+        last = int(observed[::-1].idxmax())
+        series = series.iloc[first:last + 1].reset_index(drop=True)
 
     if m <= 1:
         return SeasonalityResult(
@@ -126,9 +143,10 @@ def assess_seasonality(train_target: pd.Series, seasonal_period: int, n_blocks: 
     # The guard above (n >= n_blocks * m * MIN_CYCLES_PER_BLOCK) means at
     # least two whole cycles per block are always available here. The most
     # recent rows are the ones kept.
-    cycles_per_block = (n // n_blocks) // m
+    total = len(series)  # timeline length, gaps included (>= n)
+    cycles_per_block = (total // n_blocks) // m
     block_size = cycles_per_block * m
-    used = valid.iloc[n - block_size * n_blocks:].reset_index(drop=True)
+    used = series.iloc[total - block_size * n_blocks:].reset_index(drop=True)
     blocks: list[SeasonalBlock] = []
     for i in range(n_blocks):
         block = used.iloc[i * block_size:(i + 1) * block_size]
@@ -159,6 +177,6 @@ def assess_seasonality(train_target: pd.Series, seasonal_period: int, n_blocks: 
         applicable=True, reason=None, seasonal_period=m, blocks=blocks, mode=mode, strength=strength,
         absolute_cv=round(absolute_cv, 4) if np.isfinite(absolute_cv) else None,
         ratio_cv=round(ratio_cv, 4) if np.isfinite(ratio_cv) else None,
-        cycles_per_block=int(cycles_per_block), rows_used=int(block_size * n_blocks),
-        rows_dropped=int(n - block_size * n_blocks),
+        cycles_per_block=int(cycles_per_block), rows_used=int(used.notna().sum()),
+        rows_dropped=int(n - used.notna().sum()),
     )
