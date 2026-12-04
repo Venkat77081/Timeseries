@@ -278,7 +278,7 @@ MILP plans satisfy every constraint (asserted) and report expected cost.
 | **M1** ✅ | L1 hybrid + leak fix | trustworthy ML scores; hybrid trees |
 | **M2** ✅ | L5 intervals | P10/P50/P90 in every bundle |
 | **M3** ✅ | L2 ensemble | an `Ensemble` candidate competing in 30–35 |
-| **M4** | P0.4 + L3 | re-weighting after deployment (shares work with roadmap step 37) |
+| **M4** ✅ | P0.4 + L3 | re-weighting after deployment (shares work with roadmap step 37) |
 | **M5** | L6 stage 1 | order quantities from costs |
 | **M6** | L4 hierarchy | coherent multi-level forecasts |
 | **M7** | L6 stage 2 | constrained plans |
@@ -296,8 +296,9 @@ number of series fitted.
    **Decided 2026-12-04:** automatic by default (eligible → beats seasonal
    naive → de-duplicated → top 6 → weights may still be 0), with a manual
    override: a tick box per model on the 30.5 screen, saved per series.
-3. **Online updates (M4):** automatic on every actuals upload, or
-   proposed and confirmed by a person?
+3. ~~**Online updates (M4):** automatic on every actuals upload, or
+   proposed and confirmed by a person?~~ **Built with both**, chosen per saved
+   model on the Forecast screen; "propose, I confirm" is the default.
 4. **Hierarchy (M6):** which levels does your data really have (e.g.
    SKU → category → store → region)?
 5. **Decision layer (M5/M7):** what decision — reorder quantities,

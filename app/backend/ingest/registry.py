@@ -615,8 +615,42 @@ def _history_tail(work: Path, data_name: str, points: int) -> list[dict]:
         return []
 
 
+def read_actuals(model_id: str, data_path: str | Path) -> dict[str, float]:
+    """{YYYY-MM-DD: value} of the target in an uploaded file, for scoring
+    forecasts issued earlier (layer L3). Dates are read the way the app
+    reads them everywhere (`parse_date_series`), and duplicate dates are
+    combined with the model's own step 7 rule (sum or mean)."""
+    from .clean import parse_date_series
+
+    folder = _folder(model_id)
+    meta = get_model(model_id) or {}
+    date_col, target_col = meta.get("date_column"), meta.get("target_column")
+    if folder is None or not date_col or not target_col:
+        return {}
+    path = Path(data_path)
+    suffix = path.suffix.lower()
+    try:
+        if suffix in (".parquet", ".pq"):
+            df = pd.read_parquet(path, columns=[date_col, target_col])
+        elif suffix in (".xlsx", ".xls"):
+            df = pd.read_excel(path)[[date_col, target_col]]
+        elif suffix == ".json":
+            df = pd.read_json(path)[[date_col, target_col]]
+        else:
+            df = pd.read_csv(path, sep="\t" if suffix in (".tsv", ".tab") else ",", usecols=[date_col, target_col])
+    except Exception:  # noqa: BLE001
+        return {}
+    dates = parse_date_series(df[date_col].astype(str))
+    values = pd.to_numeric(df[target_col], errors="coerce")
+    frame = pd.DataFrame({"d": dates.dt.strftime("%Y-%m-%d"), "v": values}).dropna()
+    how = "mean" if (target_aggregation(folder, meta) or "sum") == "mean" else "sum"
+    grouped = frame.groupby("d")["v"].agg(how)
+    return {d: float(v) for d, v in grouped.items()}
+
+
 def run_prediction(model_id: str, data_path: str | Path, *, horizon: int | None = None,
-                   mode: str = "continue", history_points: int | None = None) -> dict:
+                   mode: str = "continue", history_points: int | None = None,
+                   weights: dict | None = None) -> dict:
     """Unpack the saved bundle into a scratch directory and run its own
     inference.py there, under this interpreter, as a subprocess."""
     zip_path = bundle_path(model_id)
@@ -633,6 +667,11 @@ def run_prediction(model_id: str, data_path: str | Path, *, horizon: int | None 
                "--mode", mode, "--out", out_csv.name]
         if horizon:
             cmd += ["--horizon", str(int(horizon))]
+        if weights:
+            # Layer L3: the ensemble's current re-weighted mix, not the
+            # weights it shipped with.
+            (work / "weights_override.json").write_text(json.dumps(weights), "utf-8")
+            cmd += ["--weights", "weights_override.json"]
         started = time.monotonic()
         try:
             proc = subprocess.run(cmd, cwd=work, capture_output=True, text=True,
@@ -653,9 +692,14 @@ def run_prediction(model_id: str, data_path: str | Path, *, horizon: int | None 
                 {"date": str(r["date"]),
                  "forecast": _num(r.get("forecast")),
                  "lower": _num(r.get("lower")),
-                 "upper": _num(r.get("upper"))}
+                 "upper": _num(r.get("upper")),
+                 **({q: _num(r.get(q)) for q in ("p10", "p50", "p90") if q in fc.columns})}
                 for _, r in fc.iterrows()
             ],
+            # An ensemble's members, each forecast on its own (layer L3
+            # scores them separately once actuals arrive).
+            "members": {c.split(":", 1)[1]: [_num(v) for v in fc[c]]
+                        for c in fc.columns if c.startswith("member:")},
             "csv": out_csv.read_text("utf-8"),
             "summary": stdout.splitlines()[-1] if stdout else "",
             "warnings": _warnings(stderr),

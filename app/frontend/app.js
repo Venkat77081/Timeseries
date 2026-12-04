@@ -325,6 +325,8 @@ const state = {
   predictModelId: null,
   predictUpload: null,      // { upload_id, filename, size_label, check, model }
   predictResult: null,
+  onlineState: {}, // model id -> GET /api/models/<id>/online (layer L3)
+  onlineLoading: null,
   predictError: null,
   predictMode: "continue",
   predictHorizon: "",
@@ -9755,6 +9757,7 @@ async function runPrediction() {
     });
     if (res.ok) {
       state.predictResult = res;
+      if (res.online && res.model) state.onlineState[res.model.id] = { available: true, ...res.online };
     } else {
       state.predictResult = null;
       state.predictError = res.error || "The forecast failed.";
@@ -11021,6 +11024,96 @@ function renderForecastAt(res, model) {
     </div>`;
 }
 
+/**
+ * Layer L3 on the Forecast screen: an ensemble's weights moving as actuals
+ * come back. Shown for ensembles only. Each run scores the forecasts this
+ * model issued earlier against the actuals in the uploaded file, then
+ * proposes (or, in auto, applies) new weights.
+ */
+function renderOnlinePanel(picked) {
+  if (!picked || picked.model !== "Ensemble") return "";
+  const st = state.onlineState[picked.id];
+  if (!st) {
+    if (state.onlineLoading !== picked.id) loadOnline(picked.id);
+    return `<div class="card" style="margin-top:14px"><div class="subtle">Loading re-weighting…</div></div>`;
+  }
+  if (!st.available) return "";
+  const pct = (v) => `${Math.round((v || 0) * 100)}%`;
+  const keys = Object.keys(st.weights || {});
+  const short = (k) => k.replace("::", " · ");
+  const colors = ["#2a78d6", "#1baf7a", "#eda100", "#9cc3f0", "#eb6834", "#8a6fd1"];
+  const history = (st.events || []).filter((e) => ["start", "applied", "proposed"].includes(e.event)).slice(-12);
+  const bars = history.map((e, i) => `
+    <div class="ow-bar${e.event === "proposed" ? " proposed" : ""}" title="${esc(e.event)} · ${esc(e.at || "")}">
+      ${keys.map((k, j) => `<span style="height:${Math.round((e.weights[k] || 0) * 100)}%;background:${colors[j % colors.length]}"></span>`).join("")}
+    </div>`).join("");
+  const modeBtn = (m, label) => `<button class="pill${st.mode === m ? " dark" : " ghost"}" data-action="online-mode"
+      data-mode="${m}" data-model="${esc(picked.id)}" aria-pressed="${st.mode === m}" ${state.busy ? "disabled" : ""}>${label}</button>`;
+  const p = st.pending;
+  const log = (st.events || []).slice(-8).reverse().map((e) => `
+    <tr><td class="mono-note">${esc((e.at || "").replace("T", " ").replace("Z", ""))}</td>
+        <td>${esc(e.event)}</td>
+        <td class="mono-note">${e.n_points ? `${e.n_points} actuals` : "—"}</td>
+        <td class="mono-note">${esc(e.note || (e.event === "start" ? "weights from step 30.5" : ""))}</td></tr>`).join("");
+  return `
+    <div class="card" style="margin-top:14px">
+      <div class="title-row">
+        <div>
+          <h3 style="margin:0">Re-weighting after deploy <span class="mono-note">(layer L3)</span></h3>
+          <div class="mono-note">Each run scores this model's earlier forecasts against the actuals in your file, then moves weight toward the members that were right recently.
+            Rule: Hedge η ${st.eta} · floor ${pct(st.floor)} · max ±${pct(st.max_step)} per update · ${st.forecasts_issued} forecasts issued · ${st.points_scored} actuals scored.</div>
+        </div>
+        <div class="pill-row" role="group" aria-label="Re-weighting mode">
+          ${modeBtn("off", "Off")}${modeBtn("propose", "Propose, I confirm")}${modeBtn("auto", "Apply automatically")}
+        </div>
+      </div>
+      ${p ? `
+      <div class="banner warn" style="margin-top:10px">
+        <b>New weights proposed</b> from ${p.n_points} returned actuals: ${keys.map((k) => `${esc(short(k))} ${pct((p.previous || st.weights)[k])} → ${pct(p.weights[k])}`).join(" · ")}.
+        Nothing changes until you choose.
+        <div class="pill-row" style="margin-top:8px">
+          <button class="pill dark" data-action="online-decide" data-decision="apply" data-model="${esc(picked.id)}" ${state.busy ? "disabled" : ""}>Apply new weights</button>
+          <button class="pill ghost" data-action="online-decide" data-decision="keep" data-model="${esc(picked.id)}" ${state.busy ? "disabled" : ""}>Keep current weights</button>
+        </div>
+      </div>` : ""}
+      ${st.retrain_hint ? `<div class="banner warn" style="margin-top:10px">${esc(st.retrain_hint)}</div>` : ""}
+      <div class="ow-chart" aria-label="Weights over time">${bars}</div>
+      <div class="pill-row" style="margin-top:6px">
+        ${keys.map((k, j) => `<span class="mono-note"><span class="ow-swatch" style="background:${colors[j % colors.length]}"></span>${esc(short(k))} ${pct(st.weights[k])}</span>`).join("")}
+        ${p ? `<span class="mono-note">· dashed bar = proposal</span>` : ""}
+      </div>
+      ${log ? `<div class="elig-table-wrap" style="margin-top:10px"><table class="elig-table">
+        <thead><tr><th>When (UTC)</th><th>Event</th><th>Points</th><th>Biggest move</th></tr></thead><tbody>${log}</tbody></table></div>` : ""}
+    </div>`;
+}
+
+async function loadOnline(modelId) {
+  state.onlineLoading = modelId;
+  try {
+    state.onlineState[modelId] = await api(`/api/models/${modelId}/online`);
+  } catch (err) {
+    state.onlineState[modelId] = { available: false };
+  } finally {
+    state.onlineLoading = null;
+    render();
+  }
+}
+
+async function updateOnline(modelId, body) {
+  state.busy = true;
+  render();
+  try {
+    state.onlineState[modelId] = await api(`/api/models/${modelId}/online`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch (err) {
+    state.predictError = err.message;
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
 function renderPredictRun() {
   const picked = (state.savedModels || []).find((m) => m.id === state.predictModelId) || null;
   const up = state.predictUpload;
@@ -11086,7 +11179,8 @@ function renderPredictRun() {
         <span class="mono-note">${res ? `${res.rows.length} periods · ${esc(String(res.seconds ?? ""))}s` : ""}</span>
       </div>
     </div>
-    ${resultBlock}`;
+    ${resultBlock}
+    ${renderOnlinePanel(picked)}`;
 }
 
 
@@ -11580,6 +11674,12 @@ function handleAction(action, el, e) {
     }
     case "ens-auto":
       setEnsembleMembers(null);
+      break;
+    case "online-mode":
+      updateOnline(el.dataset.model, { mode: el.dataset.mode });
+      break;
+    case "online-decide":
+      updateOnline(el.dataset.model, { decision: el.dataset.decision });
       break;
     case "ens-method":
       updateEnsemble({ method: el.dataset.method === "auto" ? null : el.dataset.method });

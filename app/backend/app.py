@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import dataclasses
 import io
+import json
 import math
 import os
 import re
@@ -176,6 +177,7 @@ from ingest.modeling import linear_params
 from ingest.modeling import _build_ml_features, _make_ml_estimator, _oos_resid_std
 from ingest.hybrid import HYBRID_VARIANT, fit_trend as fit_hybrid_trend, future_trend, trend_for_dates
 from ingest import ensemble as ens
+from ingest import online
 from ingest.bundle import build_ensemble_bundle
 from ingest.intervals import band as interval_band, calibrate as calibrate_intervals, coverage as interval_coverage, pinball
 
@@ -2342,7 +2344,7 @@ LAYER_DEFS = {
     "ensemble": {"code": "L2", "name": "Combine models", "where": "step 30.5",
                  "implemented": True, "needs": None},
     "online": {"code": "L3", "name": "Keep re-weighting after deploy", "where": "Predict",
-               "implemented": False, "needs": "ensemble"},
+               "implemented": True, "needs": "ensemble"},
     "hierarchy": {"code": "L4", "name": "Make levels add up", "where": "step 5 + after step 30",
                   "implemented": False, "needs": "levels"},
     "decision": {"code": "L6", "name": "Turn forecasts into orders", "where": "Plan, after Predict",
@@ -2352,7 +2354,7 @@ DEFAULT_LAYERS_CONFIG = {
     "hybrid": {"enabled": False, "trend": "ridge_fourier"},
     "intervals": {"enabled": False, "quantiles": [0.1, 0.5, 0.9], "method": "conformal"},
     "ensemble": {"enabled": False, "loss": "mae", "max_weight": 1.0, "members": "auto"},
-    "online": {"enabled": False, "rule": "hedge", "eta": 0.5, "floor": 0.05},
+    "online": {"enabled": False, "rule": "hedge", "mode": "propose", "eta": 0.5, "floor": 0.05},
     "hierarchy": {"enabled": False, "levels": [], "method": "mint_shrink"},
     "decision": {"enabled": False, "problem": "newsvendor"},
 }
@@ -7214,6 +7216,15 @@ def _save_versioned(session, file_id, scope, name, filename, blob, result, key, 
         },
     )
     meta["version_scope"] = scope
+    # Layer L3: a saved ensemble starts its online log with the weights it
+    # shipped with. Re-weighting is on ("propose") when the run had L3 on;
+    # otherwise it starts off and can be switched on from Predict.
+    if isinstance(result.fitted, dict) and result.fitted.get("kind") == "ensemble":
+        folder = registry._folder(meta["id"])
+        if folder is not None:
+            online.init(folder, dict(result.fitted["weights"]),
+                        mode=_layers_config(session)["online"].get("mode", "propose")
+                        if _layer_on(session, "online") else "off")
     return meta
 
 
@@ -7335,9 +7346,23 @@ def predict_run(model_id):
     mode = body.get("mode") or "continue"
     if mode not in ("continue", "frozen", "refit"):
         return error("mode must be continue, frozen or refit.")
+    # Layer L3, before forecasting: score earlier forecasts against the
+    # actuals this upload brings, and (re)weight the ensemble.
+    online_event, weights = None, None
+    folder = registry._folder(model_id)
+    if meta.get("model") == ens.ENSEMBLE_MODEL and folder is not None:
+        _ensure_online(folder, model_id)
+        online_event = online.step(folder, registry.read_actuals(model_id, upload["path"]))
+        weights = online.current_weights(folder)
     result = registry.run_prediction(model_id, upload["path"],
                                      horizon=int(horizon) if horizon else None, mode=mode,
-                                     history_points=body.get("history_points"))
+                                     history_points=body.get("history_points"), weights=weights)
+    if result.get("ok") and folder is not None and result.get("members"):
+        online.record_issued(folder, origin=(result.get("history_tail") or [{}])[-1].get("date", ""),
+                             dates=[r["date"] for r in result["rows"]],
+                             combined=[r["forecast"] for r in result["rows"]],
+                             members=result["members"], weights=weights or {})
+        result["online"] = {**online.summary(folder), "this_run": online_event}
     if not result.get("ok"):
         # A cadence refusal is usually a date-format problem wearing a
         # cadence problem's message. Say which, using the same reading of
@@ -7354,6 +7379,67 @@ def predict_run(model_id):
                        "target_column": meta.get("target_column")}
     result["check"] = upload["check"]
     return jsonify(result)
+
+
+def _ensure_online(folder, model_id: str) -> None:
+    """Models saved before layer L3 existed have no online log yet: start
+    one from the weights the bundle shipped with, switched off."""
+    if online.events(folder):
+        return
+    import zipfile as _zf
+    try:
+        with _zf.ZipFile(registry.bundle_path(model_id)) as zf:
+            spec = json.loads(zf.read("artifacts/weights.json"))
+        online.init(folder, {m["key"]: m["weight"] for m in spec["members"]}, mode="off")
+    except Exception:  # noqa: BLE001 - not an ensemble bundle
+        pass
+
+
+@app.get("/api/models/<model_id>/online")
+def get_online(model_id):
+    meta = registry.get_model(model_id)
+    folder = registry._folder(model_id)
+    if meta is None or folder is None:
+        return error("Unknown model.", 404)
+    if meta.get("model") != ens.ENSEMBLE_MODEL:
+        return jsonify({"available": False, "reason": "Re-weighting applies to ensembles (layer L2) only."})
+    _ensure_online(folder, model_id)
+    return jsonify({"available": True, **online.summary(folder)})
+
+
+@app.post("/api/models/<model_id>/online")
+def update_online(model_id):
+    """Body: {mode?, eta?, floor?, max_step?} and/or {decision: "apply"|"keep"}
+    for a pending proposal."""
+    meta = registry.get_model(model_id)
+    folder = registry._folder(model_id)
+    if meta is None or folder is None:
+        return error("Unknown model.", 404)
+    if meta.get("model") != ens.ENSEMBLE_MODEL:
+        return error("Re-weighting applies to ensembles (layer L2) only.")
+    _ensure_online(folder, model_id)
+    body = request.get_json(silent=True) or {}
+    settings = online.load_settings(folder)
+    if "mode" in body:
+        if body["mode"] not in online.MODES:
+            return error(f"mode must be one of {list(online.MODES)}.")
+        settings["mode"] = body["mode"]
+    for key, lo, hi in (("eta", 0.0, 5.0), ("floor", 0.0, 0.5), ("max_step", 0.01, 1.0)):
+        if key in body:
+            try:
+                v = float(body[key])
+            except (TypeError, ValueError):
+                return error(f"{key} must be a number.")
+            if not lo <= v <= hi:
+                return error(f"{key} must be between {lo} and {hi}.")
+            settings[key] = v
+    online.save_settings(folder, settings)
+    if "decision" in body:
+        if body["decision"] not in ("apply", "keep"):
+            return error("decision must be apply or keep.")
+        if online.decide(folder, body["decision"] == "apply") is None:
+            return error("There is no pending proposal to decide on.", 409)
+    return jsonify({"available": True, **online.summary(folder)})
 
 
 @app.post("/api/models/<model_id>/history")

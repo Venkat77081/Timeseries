@@ -1544,3 +1544,10 @@ body.modal-open { overflow: hidden; }
 .ens-bar span { display: block; height: 100%; background: var(--accent); border-radius: 5px; }
 tr.ens-off td { color: var(--ink-muted); }
 .pill-score { font: 500 12px/1 var(--mono); opacity: .75; margin-left: 4px; }
+
+/* ===================================== layer L3: re-weighting after deploy === */
+.ow-chart { display: flex; gap: 8px; align-items: stretch; height: 140px; margin-top: 12px;
+            padding-bottom: 4px; border-bottom: 1px solid var(--axis); }
+.ow-bar { flex: 1; max-width: 48px; display: flex; flex-direction: column-reverse; border-radius: 6px; overflow: hidden; }
+.ow-bar.proposed { outline: 2px dashed var(--ink); outline-offset: 2px; }
+.ow-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }

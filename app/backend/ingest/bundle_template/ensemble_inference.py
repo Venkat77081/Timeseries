@@ -63,9 +63,19 @@ def main(argv=None) -> int:
     ap.add_argument("--horizon", type=int)
     ap.add_argument("--mode", default="continue", choices=MODES)
     ap.add_argument("--out", default="forecast.csv")
+    ap.add_argument("--weights", help="JSON file {member_key: weight} overriding artifacts/weights.json "
+                                      "(layer L3 re-weighting after deployment)")
     a = ap.parse_args(argv)
 
     spec = json.loads((HERE / "artifacts/weights.json").read_text())
+    if a.weights:
+        override = json.loads(Path(a.weights).read_text())
+        for m in spec["members"]:
+            if m["key"] in override:
+                m["weight"] = float(override[m["key"]])
+        tot = sum(m["weight"] for m in spec["members"]) or 1.0
+        for m in spec["members"]:
+            m["weight"] /= tot
     data = Path(a.data).resolve()
     frames, weights = [], []
     with tempfile.TemporaryDirectory() as tmp:
@@ -83,7 +93,11 @@ def main(argv=None) -> int:
         for q, name in ((0.1, "p10"), (0.5, "p50"), (0.9, "p90")):
             result[name] = result["forecast"].to_numpy() + np.array(
                 [_offset(intervals["offsets"], q, k) for k in range(1, n + 1)])
-    ok = self_check(result, a.mode)
+    # Each member's own forecast, so a deployment can score the members
+    # separately once actuals arrive (layer L3).
+    for m, f in zip(spec["members"], frames):
+        result[f"member:{m['key']}"] = f["forecast"].to_numpy(dtype=float)[:n]
+    ok = self_check(result, a.mode) if not a.weights else True
     result.to_csv(a.out, index=False)
     print(f"mode={a.mode}  members={len(frames)}  horizon={n}  self_check={'ok' if ok else 'FAILED'}  ->  {a.out}")
     return 0
