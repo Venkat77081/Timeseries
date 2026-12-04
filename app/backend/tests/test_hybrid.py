@@ -135,7 +135,7 @@ def test_layers_default_to_off_and_only_built_ones_can_be_switched_on():
     ok = c.post(f"/api/files/{fid}/layers", json={"layers": {"hybrid": {"enabled": True}}})
     assert ok.status_code == 200
     assert {x["id"]: x["enabled"] for x in ok.get_json()["layers"]}["hybrid"] is True
-    refused = c.post(f"/api/files/{fid}/layers", json={"layers": {"decision": {"enabled": True}}})
+    refused = c.post(f"/api/files/{fid}/layers", json={"layers": {"hierarchy": {"enabled": True}}})
     assert refused.status_code == 400
     assert "Not built yet" in refused.get_json()["error"]
 
