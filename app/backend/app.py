@@ -1360,6 +1360,20 @@ def _winsorized_for_window(values: pd.Series, confirmed_indices: list[int], trai
     )
 
 
+def _series_train_frame(session: dict, series_key: str | None) -> pd.DataFrame:
+    """One series' TRAIN rows, all columns. Step 15 plans imputation from
+    these because the fitters impute each series from its own train rows
+    (fit_feature_imputer on that series' fold); planning from every
+    series' rows pooled made the screen describe a different imputer --
+    another store's missing rate, another store's median -- than the one
+    the model was trained with."""
+    confirmed = session["confirmed"]
+    df = session["cleaned_df"]
+    _, labels = _compute_split(session)
+    sub = _select_series(df, confirmed["date_column"], confirmed["group_keys"], series_key)
+    return sub[(labels.loc[sub.index] == "train").to_numpy()]
+
+
 def _train_column_series(session: dict, series_key: str | None, column: str):
     """One series' TRAIN-only (date, values) pair for an arbitrary
     confirmed column (target or regressor) -- the target's own resolved
@@ -1788,8 +1802,7 @@ def get_missing_observations(file_id):
     is_intermittent = diagnosis.label in ("Intermittent", "Lumpy")
     target_plan = plan_target_imputation(dates, target, is_intermittent)
 
-    result, labels = _compute_split(session)
-    train_df = session["cleaned_df"][(labels == "train").to_numpy()]
+    train_df = _series_train_frame(session, series_key)
     overrides = _imputation_overrides(session, series_key)
     feature_plans = []
     for col in confirmed["regressors"]:
@@ -1850,8 +1863,7 @@ def record_imputation_decision(file_id):
     if column not in session["confirmed"]["regressors"]:
         return error(f"{column} is not a confirmed regressor.")
 
-    _, labels = _compute_split(session)
-    train_df = session["cleaned_df"][(labels == "train").to_numpy()]
+    train_df = _series_train_frame(session, series_key or None)
     kind = feature_kind(train_df[column])
     if strategy is not None and strategy not in IMPUTATION_STRATEGIES[kind]:
         return error(f"strategy for a {kind} column must be one of {IMPUTATION_STRATEGIES[kind]}.")
