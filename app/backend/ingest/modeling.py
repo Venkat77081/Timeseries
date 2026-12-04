@@ -11,6 +11,8 @@ Croston/SBA/TSB stay hand-written, per the spec's own note that they are
 """
 from __future__ import annotations
 
+import os
+
 import logging
 import warnings
 from dataclasses import dataclass, field
@@ -754,6 +756,16 @@ def linear_params(variant: str | None, params: dict | None) -> dict:
     return out
 
 
+# Threads per boosted-tree fit. One by default: the rolling-origin walk
+# refits these on a few hundred rows at every origin, and at that size
+# thread start-up and contention dominate. Measured on 400 x 30 on a 4-core
+# box: XGBoost 0.45 s/fit single-threaded vs ~50 s/fit with n_jobs=-1 while
+# anything else was using the CPU; a 1-series run spent 14+ minutes inside
+# one fold's XGBoost. Raise it (FORECAST_ML_THREADS=-1) for large pooled
+# panels, where a single fit is big enough to share.
+ML_THREADS = int(os.environ.get("FORECAST_ML_THREADS", "1"))
+
+
 def _make_ml_estimator(model_name: str, params: dict | None = None):
     params = params or {}
     if model_name == "Linear/Ridge/Lasso":
@@ -788,7 +800,7 @@ def _make_ml_estimator(model_name: str, params: dict | None = None):
             n_estimators=params.get("n_estimators", 200), learning_rate=params.get("learning_rate", 0.1),
             max_depth=params.get("max_depth", 4), subsample=params.get("subsample", 1.0),
             colsample_bytree=params.get("colsample_bytree", 1.0), min_child_weight=params.get("min_child_weight", 1),
-            random_state=0, verbosity=0, n_jobs=-1,
+            random_state=0, verbosity=0, n_jobs=ML_THREADS,
         )
     if model_name == "LightGBM":
         from lightgbm import LGBMRegressor
@@ -800,7 +812,7 @@ def _make_ml_estimator(model_name: str, params: dict | None = None):
             num_leaves=params.get("num_leaves", 31), max_depth=params.get("max_depth", -1),
             min_child_samples=params.get("min_child_samples", 20),
             subsample=params.get("subsample", 1.0), colsample_bytree=params.get("colsample_bytree", 1.0),
-            random_state=0, n_jobs=-1, verbose=-1,
+            random_state=0, n_jobs=ML_THREADS, verbose=-1,
         )
     if model_name == "CatBoost":
         from catboost import CatBoostRegressor
@@ -810,7 +822,7 @@ def _make_ml_estimator(model_name: str, params: dict | None = None):
         return CatBoostRegressor(
             iterations=params.get("iterations", 200), learning_rate=params.get("learning_rate", 0.1),
             depth=params.get("depth", 6), l2_leaf_reg=params.get("l2_leaf_reg", 3.0),
-            random_seed=0, verbose=0, allow_writing_files=False, thread_count=-1,
+            random_seed=0, verbose=0, allow_writing_files=False, thread_count=ML_THREADS,
         )
     raise ValueError(f"unknown ML model {model_name}")
 

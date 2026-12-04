@@ -374,8 +374,8 @@ def _upstream_fingerprint(session: dict) -> str | None:
         "outliers": session.get("outlier_decisions") or {},
         "eligibility": _eligibility_config(session),
         "features": _features_config(session),
-        "pooled": session.get("pooled_config") or {},
-        "pooled_features": session.get("pooled_features_config") or {},
+        "pooled": _pooled_config(session),
+        "pooled_features": _pooled_features_config(session),
     }
     return json.dumps(parts, sort_keys=True, default=str)
 
@@ -392,6 +392,9 @@ def _drop_stale_model_results(session: dict) -> None:
     session["_upstream_fp"] = fp
     if previous is None or previous == fp:
         return
+    # A new generation: any job started before this point is now fitting
+    # against inputs that no longer exist, and must not store its result.
+    session["_results_epoch"] = int(session.get("_results_epoch", 0)) + 1
     dropped = [k for k in _MODEL_RESULT_KEYS if session.pop(k, None) is not None]
     if dropped:
         runlog.note("earlier step changed; dropped stale model results: %s", ", ".join(dropped))
@@ -448,6 +451,37 @@ def _save_after_job(fn, args):
 
 
 jobs.AFTER_JOB.append(_save_after_job)
+
+
+def _stamp_job(job, args):
+    """Record which results generation a job was started under."""
+    for arg in args:
+        if isinstance(arg, dict) and "confirmed" in arg:
+            job.results_epoch = int(arg.get("_results_epoch", 0))
+            return
+
+
+jobs.BEFORE_JOB.append(_stamp_job)
+
+STALE_JOB_MESSAGE = ("An earlier step changed while this was running, so its results describe "
+                     "settings that no longer apply. Start it again.")
+
+
+def _job_is_current(session: dict, job) -> bool:
+    epoch = getattr(job, "results_epoch", None)
+    return epoch is None or epoch == int(session.get("_results_epoch", 0))
+
+
+def _job_status(session: dict, job) -> dict:
+    """jobs.job_status_json, except a finished job from an older results
+    generation reports an error instead of handing back -- and getting
+    stored -- results computed under settings the user has since changed."""
+    result = jobs.job_status_json(job)
+    if result["status"] == "done" and not _job_is_current(session, job):
+        result.pop("result", None)
+        result["status"] = "error"
+        result["error"] = STALE_JOB_MESSAGE
+    return result
 
 
 @app.after_request
@@ -4650,6 +4684,8 @@ def _run_panel_refit(job, progress_cb, session: dict, work: list[dict]):
         def inner(cur, tot, message="", _i=i):
             progress_cb(_i, total, message or f"series {_i + 1}/{len(work)}")
 
+        if not _job_is_current(session, job):
+            break
         session.setdefault("download_selection", {})[key] = picks
         try:
             result = _run_final_refit(job, inner, session, key or None, picks)
@@ -4660,13 +4696,16 @@ def _run_panel_refit(job, progress_cb, session: dict, work: list[dict]):
         if isinstance(result, dict) and result.get("error"):
             failed.append({"series_key": key, "error": result["error"]})
             continue
+        if not _job_is_current(session, job):
+            break
         session.setdefault("refit_results", {})[key] = result
         done.append(result)
     progress_cb(total, total, f"{len(done)} series refit")
     # Kept on the session, not only in the job result: a series that could
     # not be refit leaves no entry in `refit_results`, so without this the
     # screen simply shows fewer rows than were asked for and says nothing.
-    session["panel_refit_failed"] = failed
+    if _job_is_current(session, job):
+        session["panel_refit_failed"] = failed
     return {"series": [r["series_key"] for r in done], "n_series": len(done),
             "failed": failed}
 
@@ -5205,7 +5244,7 @@ def refit_status(file_id):
     job = jobs.get_job(job_id) if job_id else None
     if not job:
         return error("Unknown job_id.", 404)
-    result = jobs.job_status_json(job)
+    result = _job_status(session, job)
     # Kept per series, so the table can show a finished refit without
     # re-running it -- the same reason fit and tune results are kept.
     # The panel job writes each series' result itself and returns a
@@ -5503,7 +5542,7 @@ def tuning_status(file_id):
     job = jobs.get_job(job_id) if job_id else None
     if not job:
         return error("Unknown job_id.", 404)
-    result = jobs.job_status_json(job)
+    result = _job_status(session, job)
     # Step 34 needs the exact hyperparameters and test figures this table
     # was built from. Re-deriving them would mean re-running the search,
     # which can land somewhere else -- so the table itself is kept.
@@ -6345,7 +6384,8 @@ def _run_tune_all(job, progress_cb, session: dict, selection: list[dict],
                           "label": POOLED_ESTIMATOR_BY_VARIANT.get(variant, variant),
                           "status": "error", "note": str(exc)})
     if panel:
-        session["panel_tune_results"] = {p["variant"]: p for p in panel if p.get("status") == "ok"}
+        if _job_is_current(session, job):
+            session["panel_tune_results"] = {p["variant"]: p for p in panel if p.get("status") == "ok"}
 
     progress_cb(total, total,
                 f"{len(selection)} series · {len(panel_variants) + len(panel_plain)} pooled done")
@@ -6437,7 +6477,7 @@ def tune_all_status(file_id):
     job = jobs.get_job(job_id) if job_id else None
     if not job:
         return error("Unknown job_id.", 404)
-    result = jobs.job_status_json(job)
+    result = _job_status(session, job)
     if result["status"] == "done" and isinstance(result.get("result"), dict):
         session["tune_all"] = result["result"]
     return jsonify(result)
@@ -6479,7 +6519,7 @@ def fit_all_status(file_id):
     job = jobs.get_job(job_id) if job_id else None
     if not job:
         return error("Unknown job_id.", 404)
-    result = jobs.job_status_json(job)
+    result = _job_status(session, job)
     if result["status"] == "done" and isinstance(result.get("result"), dict):
         session["fit_all"] = result["result"]
     return jsonify(result)
@@ -6527,7 +6567,7 @@ def fit_status(file_id):
     job = jobs.get_job(job_id) if job_id else None
     if not job:
         return error("Unknown job_id.", 404)
-    result = jobs.job_status_json(job)
+    result = _job_status(session, job)
     if result["status"] == "done":
         session.setdefault("fit_results", {})[result["result"].get("series_key", "")] = result["result"]
     return jsonify(result)

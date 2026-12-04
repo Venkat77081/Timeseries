@@ -39,6 +39,10 @@ JOBS: dict[str, Job] = {}
 # happens to arrive -- the server may be stopped before then.
 AFTER_JOB: list = []
 
+# Called with (job, args) before a job's thread starts, so the app can stamp
+# the job with what it was started under (see app._stamp_job).
+BEFORE_JOB: list = []
+
 
 def start_job(fn, *args, **kwargs) -> str:
     """Runs fn(job, progress_cb, *args, **kwargs) on a background thread.
@@ -82,6 +86,11 @@ def start_job(fn, *args, **kwargs) -> str:
                 except Exception:  # noqa: BLE001 - a hook must not mask the job's own outcome
                     runlog.get().exception("job %s: after-job hook failed", job_id)
 
+    for hook in BEFORE_JOB:
+        try:
+            hook(job, args)
+        except Exception:  # noqa: BLE001 - never stop a job from starting
+            runlog.get().exception("job %s: before-job hook failed", job_id)
     threading.Thread(target=runner, daemon=True).start()
     return job_id
 
