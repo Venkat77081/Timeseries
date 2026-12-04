@@ -6609,7 +6609,7 @@ function renderFitRow(r, folds) {
       <td>${r.smape != null ? r.smape.toFixed(1) : "—"}</td>
       <td>${r.skill != null ? r.skill.toFixed(2) : lowEvidenceCell(r)}</td>
       <td>${r.bias_pct != null ? (r.bias_pct > 0 ? "+" : "") + r.bias_pct.toFixed(1) + "%" : "—"}</td>
-      <td>${r.coverage_95 != null ? r.coverage_95.toFixed(2) : lowEvidenceCell(r)}</td>
+      <td>${r.coverage_95 != null ? r.coverage_95.toFixed(2) : lowEvidenceCell(r)}${calibratedCoverageNote(r.calibrated, "cross-fold")}</td>
       <td>${r.is_benchmark ? "—" : `${r.fold_wins}/${r.fold_total}`}</td>
       <td class="mono-note">${r.caveats.length ? `⚠ ${r.caveats.length}` : ""}${
         r.mase == null && r.mae == null && r.rmse == null
@@ -8345,7 +8345,20 @@ function testMetricCells(test) {
     <td>${t.skill != null ? t.skill.toFixed(2)
       : `<span class="mono-note" title="Skill is measured against the benchmark's error on the same window; without a benchmark score there is nothing to measure against.">no benchmark</span>`}</td>
     <td>${t.bias_pct != null ? (t.bias_pct > 0 ? "+" : "") + t.bias_pct.toFixed(1) + "%" : "—"}</td>
-    <td>${n(t.coverage_95, 2)}</td>`;
+    <td>${n(t.coverage_95, 2)}${calibratedCoverageNote(t.calibrated, "test window")}</td>`;
+}
+
+/**
+ * Layer L5's line under a coverage cell: how often the calibrated P10–P90
+ * band (target 80%) and its 95% band held. At step 30 the figures are
+ * cross-fold -- each fold checked with offsets from the others -- and at
+ * step 32 they are the held-out test window.
+ */
+function calibratedCoverageNote(cal, where) {
+  if (!cal || (cal.coverage_80 == null && cal.coverage_95 == null)) return "";
+  const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
+  const off80 = cal.coverage_80 != null && Math.abs(cal.coverage_80 - 0.8) > 0.1;
+  return `<br><span class="mono-note${off80 ? " bad" : ""}" title="Layer L5 · calibrated from validation errors per horizon (${esc(where)}). P10–P90 should hold about 80% of actuals, the wide band about 95%.">L5 P10–P90 ${pct(cal.coverage_80)} · 95 ${pct(cal.coverage_95)}</span>`;
 }
 
 function renderGateMetricCells(r, cfgName, cfg, leadCell = "") {

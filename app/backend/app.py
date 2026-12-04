@@ -175,6 +175,7 @@ from ingest.modeling import linear_params
 # series was passed. See ingest/global_model.py.
 from ingest.modeling import _build_ml_features, _make_ml_estimator, _oos_resid_std
 from ingest.hybrid import HYBRID_VARIANT, fit_trend as fit_hybrid_trend, future_trend, trend_for_dates
+from ingest.intervals import band as interval_band, calibrate as calibrate_intervals, coverage as interval_coverage, pinball
 
 # The pooled model's estimator. A gradient-boosted tree is what global
 # models are in practice, and the family is fixed rather than offered as a
@@ -2335,7 +2336,7 @@ LAYER_DEFS = {
     "hybrid": {"code": "L1", "name": "Trend + tree on residuals", "where": "steps 28–29",
                "implemented": True, "needs": None},
     "intervals": {"code": "L5", "name": "Calibrated P10 / P50 / P90", "where": "after step 30",
-                  "implemented": False, "needs": None},
+                  "implemented": True, "needs": None},
     "ensemble": {"code": "L2", "name": "Combine models", "where": "step 30.5",
                  "implemented": False, "needs": None},
     "online": {"code": "L3", "name": "Keep re-weighting after deploy", "where": "Predict",
@@ -3928,6 +3929,17 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
 
     top2 = [r["model"] + "::" + r["variant"] for r in rows_out if not r["failed"] and not r["is_benchmark"]][:2]
 
+    # Layer L5: calibrated bands from each row's own validation errors.
+    # The offsets are what ships; the coverage next to them is CROSS-FOLD
+    # (each fold checked against offsets from the others), so it is not
+    # flattering itself.
+    if _layer_on(session, "intervals"):
+        for r in rows_out:
+            if r.get("failed"):
+                continue
+            entry = oof.get(f"{r['model']}::{r['variant']}")
+            r["calibrated"] = calibrate_intervals(entry, h) if entry else None
+
     return {
         "series_key": series_key or "", "is_fallback": False,
         "intermittency_label": diagnosis_label, "n_folds": len(folds),
@@ -4179,6 +4191,21 @@ def _rolling_origin_forecast(ctx, model_name, variant, params, source, dates, re
             lower, upper, n_origins, stride, last_info)
 
 
+def _calibrated_offsets(session: dict, series_key: str | None) -> dict:
+    """{"<model>::<variant>": offsets} from this series' step 30 result,
+    when layer L5 is on. Empty otherwise -- and the fingerprint guarantees
+    a step 30 result is never from an older split or setting."""
+    if not _layer_on(session, "intervals"):
+        return {}
+    fit = (session.get("fit_results") or {}).get(series_key or "") or {}
+    out = {}
+    for r in fit.get("rows") or []:
+        cal = r.get("calibrated")
+        if cal and cal.get("offsets"):
+            out[f"{r['model']}::{r['variant']}"] = cal["offsets"]
+    return out
+
+
 def _score_on_test(ctx, model_name: str, variant: str, params: dict | None,
                    benchmark_mse: float | None = None,
                    benchmark: dict | None = None,
@@ -4262,6 +4289,24 @@ def _score_on_test(ctx, model_name: str, variant: str, params: dict | None,
         "n_test_periods": n_test,
         "label": (fc.info or {}).get("label"),
     }
+    # Layer L5 on the held-out window: the offsets step 30 measured, applied
+    # to this test forecast. The one check of the bands that nothing in
+    # their making has seen.
+    offsets = (ctx.get("interval_offsets") or {}).get(f"{model_name}::{variant}")
+    if offsets is not None:
+        step = max(1, ctx["h"] * max(1, int(stride or 1)))
+        ks = [int(p) % step + 1 for p in positions]
+        p10, p90 = interval_band(mean_arr, offsets, 0.1, ks), interval_band(mean_arr, offsets, 0.9, ks)
+        p2, p97 = interval_band(mean_arr, offsets, 0.025, ks), interval_band(mean_arr, offsets, 0.975, ks)
+        out["calibrated"] = {
+            "coverage_80": interval_coverage(y_true, p10, p90),
+            "coverage_95": interval_coverage(y_true, p2, p97),
+            "pinball": float(np.mean([v for v in (pinball(y_true, interval_band(mean_arr, offsets, q, ks), q)
+                                                  for q in (0.1, 0.5, 0.9)) if v is not None] or [np.nan])),
+            # A tuned configuration has no validation walk of its own
+            # stored; it is checked with its base configuration's offsets.
+            "offsets_from": "step 30 validation errors (base configuration)",
+        }
     if keep_forecast:
         # Not for the response: the caller pops it before anything is
         # stored or sent. Used only to pair the benchmark with each model.
@@ -4291,6 +4336,7 @@ def _run_tuning_and_gate(job, progress_cb, session: dict, series_key: str | None
     ctx = _series_fit_context(session, series_key)
     if ctx["stop"]:
         return ctx["stop"]
+    ctx["interval_offsets"] = _calibrated_offsets(session, series_key)
 
     shortlist = ctx["shortlist"]
     tune_set = set(tune_keys or [])
@@ -5240,6 +5286,12 @@ def _preprocessing_for(result, ctx, session, series_key, winsorize_idx, raw_targ
     # Which optimisation layers were on for the run that produced this
     # model, so a deployed bundle says how it was made.
     doc["layers"] = [k for k in LAYER_DEFS if _layer_on(session, k)]
+    # Layer L5: the per-horizon error quantiles, in ORIGINAL units, added to
+    # the back-transformed forecast by inference.py as p10 / p50 / p90.
+    offsets = _calibrated_offsets(session, series_key).get(f"{result.model}::{result.variant}")
+    if offsets is not None:
+        doc["intervals"] = {"method": "split conformal per horizon", "source": "step 30 validation errors",
+                            "offsets": offsets}
     return doc
 
 

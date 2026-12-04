@@ -276,7 +276,7 @@ MILP plans satisfy every constraint (asserted) and report expected cost.
 |---|---|---|
 | **M0** ✅ | P0.1, P0.2, P0.3 (switchboard + screen + stored validation forecasts) | the Layers screen, all cards greyed "coming next" except finished ones |
 | **M1** ✅ | L1 hybrid + leak fix | trustworthy ML scores; hybrid trees |
-| **M2** | L5 intervals | P10/P50/P90 in every bundle |
+| **M2** ✅ | L5 intervals | P10/P50/P90 in every bundle |
 | **M3** | L2 ensemble | an `Ensemble` candidate competing in 30–35 |
 | **M4** | P0.4 + L3 | re-weighting after deployment (shares work with roadmap step 37) |
 | **M5** | L6 stage 1 | order quantities from costs |

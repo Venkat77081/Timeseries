@@ -63,6 +63,7 @@ VENDORED = {
     "pipeline/features.py": "features.py",
     "pipeline/modeling.py": "modeling.py",
     "pipeline/hybrid.py": "hybrid.py",
+    "pipeline/intervals.py": "intervals.py",
     "pipeline/refit_support.py": "refit.py",
 }
 

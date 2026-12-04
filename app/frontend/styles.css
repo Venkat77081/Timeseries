@@ -368,6 +368,7 @@ h3, .op-title, .step-headline {
 .mono-note code { font: 500 var(--fs-micro) var(--mono); background: var(--surface-2);
                   padding: 1px 5px; border-radius: var(--r-sm); border: 1px solid var(--border); }
 .mono-note.ok { color: var(--good-ink); }
+.mono-note.bad { color: var(--critical-ink); }
 .dv-line { font-size: var(--fs-body); color: var(--ink); }
 
 /* ============================================================ callouts === */

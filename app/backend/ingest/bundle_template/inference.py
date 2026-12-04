@@ -796,6 +796,14 @@ def main(argv=None) -> int:
         "lower": fc_lo if fc_lo is not None else np.nan,
         "upper": fc_hi if fc_hi is not None else np.nan,
     })
+    # Layer L5: calibrated quantiles from the validation errors, in
+    # original units, one set per horizon step.
+    intervals = prep.get("intervals")
+    if intervals and intervals.get("offsets"):
+        from pipeline.intervals import band
+        ks = list(range(1, h + 1))
+        for q, name in ((0.1, "p10"), (0.5, "p50"), (0.9, "p90")):
+            out[name] = band(fc_mean, intervals["offsets"], q, ks)
     ok = self_check(out, a.mode)
     out.to_csv(a.out, index=False)
     print(f"mode={a.mode}  origin={pd.Timestamp(origin).date()}  horizon={h}  "
