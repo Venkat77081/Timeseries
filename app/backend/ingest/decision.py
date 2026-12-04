@@ -35,8 +35,12 @@ import csv
 import io
 import math
 
+import numpy as np
+
 DEFAULTS = {"stockout_cost": 6.0, "holding_cost": 1.5, "cover_periods": 7, "moq": 0,
             "pack_size": 1, "error_correlation": 0.5}
+# Stage 2: shared limits across models. None = no limit.
+LIMIT_DEFAULTS = {"budget": None, "capacity": None}
 _Q_GRID = (0.025, 0.1, 0.5, 0.9, 0.975)
 _P90_P10_Z = 2.5631031310892007   # z(0.9) - z(0.1)
 _UPPER_LOWER_Z = 3.919927969080108  # z(0.975) - z(0.025)
@@ -130,7 +134,7 @@ def plan_item(rows: list[dict], offsets: dict | None, *, stockout_cost: float, h
     }
 
 
-RULE_COLUMNS = ("on_hand", "on_order", "cover_periods", "moq", "pack_size")
+RULE_COLUMNS = ("on_hand", "on_order", "cover_periods", "moq", "pack_size", "unit_cost", "unit_volume")
 
 
 def parse_rules(text: str) -> tuple[dict[str, dict], list[str]]:
@@ -158,3 +162,141 @@ def parse_rules(text: str) -> tuple[dict[str, dict], list[str]]:
                     problems.append(f"line {i}: {c} '{row[c]}' is not a number")
         rules[name.lower()] = entry
     return rules, problems
+
+
+# ======================================================== stage 2: shared limits
+MAX_CANDIDATES = 60   # order sizes considered per model (pack steps, coarsened if many)
+
+
+def _candidates(item: dict) -> list[float]:
+    """Order sizes a model can take: 0, then every allowed size from the
+    minimum order up to its own unconstrained order, in pack steps (made
+    coarser when there would be more than MAX_CANDIDATES). Nothing above
+    the unconstrained order is ever useful: past it, expected cost rises."""
+    top = float(item["order"])
+    if top <= 0:
+        return [0.0]
+    pack = max(float(item.get("pack_size", 1)), 1.0)
+    first = max(pack, math.ceil(float(item.get("moq", 0)) / pack - 1e-9) * pack)
+    n_steps = int(round((top - first) / pack)) + 1
+    stride = max(1, math.ceil(n_steps / MAX_CANDIDATES))
+    sizes = [first + i * pack for i in range(0, n_steps, stride)]
+    if sizes[-1] != top:
+        sizes.append(top)
+    return [0.0] + [s for s in sizes if s <= top + 1e-9]
+
+
+def _cost_at(item: dict, q: float, stockout_cost: float, holding_cost: float) -> float:
+    short, left = expected_outcomes(item["position"] + q, item["demand_p50"], item["demand_sd"])
+    return short * stockout_cost + left * holding_cost
+
+
+def _top_up(items, chosen, stockout_cost, holding_cost, budget, capacity, max_iter=20000):
+    """Add whole packs while the limits allow and expected cost keeps
+    falling, best gain per unit of the tightest limit first. Candidate
+    sizes are thinned for large orders, so the solver's answer can leave
+    room under a limit; this closes it exactly. Never exceeds an item's
+    unconstrained order, never creates an order below its minimum."""
+    q = [float(v) for v in chosen]
+
+    def used(key):
+        return sum(qi * float(it.get(key, 1.0)) for qi, it in zip(q, items))
+
+    for _ in range(max_iter):
+        best = None
+        for i, it in enumerate(items):
+            pack = max(float(it.get("pack_size", 1)), 1.0)
+            step = pack if q[i] > 0 else max(pack, math.ceil(float(it.get("moq", 0)) / pack - 1e-9) * pack)
+            new = q[i] + step
+            if new > float(it["order"]) + 1e-9:
+                continue
+            if budget is not None and used("unit_cost") + step * float(it.get("unit_cost", 1.0)) > float(budget) + 1e-9:
+                continue
+            if capacity is not None and used("unit_volume") + step * float(it.get("unit_volume", 1.0)) > float(capacity) + 1e-9:
+                continue
+            gain = _cost_at(it, q[i], stockout_cost, holding_cost) - _cost_at(it, new, stockout_cost, holding_cost)
+            if gain <= 1e-12:
+                continue
+            spend = step * max(float(it.get("unit_cost", 1.0)) if budget is not None else 0.0,
+                               float(it.get("unit_volume", 1.0)) if capacity is not None else 0.0, 1e-12)
+            if best is None or gain / spend > best[0]:
+                best = (gain / spend, i, new)
+        if best is None:
+            break
+        q[best[1]] = best[2]
+    return q
+
+
+def plan_constrained(items: list[dict], *, stockout_cost: float, holding_cost: float,
+                     budget: float | None = None, capacity: float | None = None) -> dict:
+    """Choose every item's order together: minimise total expected
+    stockout + holding cost subject to
+
+        sum(unit_cost_i * q_i)   <= budget     (if given)
+        sum(unit_volume_i * q_i) <= capacity   (if given)
+
+    with each q_i one of its allowed sizes (0, or the minimum order and up
+    in whole packs). A multiple-choice knapsack, solved exactly as a small
+    integer program (HiGHS via scipy.optimize.milp). `items` are stage 1
+    results plus unit_cost, unit_volume, moq and pack_size."""
+    from scipy.optimize import Bounds, LinearConstraint, milp
+
+    # Limits that the stage 1 plan already fits are not binding: keep that
+    # plan exactly. (The solver would otherwise round some orders down a
+    # pack where that is marginally cheaper, and adding a limit that does
+    # not bind would quietly change orders.)
+    def need(key):
+        return sum(float(it["order"]) * float(it.get(key, 1.0)) for it in items)
+    fits = ((budget is None or need("unit_cost") <= float(budget) + 1e-9)
+            and (capacity is None or need("unit_volume") <= float(capacity) + 1e-9))
+    if fits:
+        cost = sum(_cost_at(it, it["order"], stockout_cost, holding_cost) for it in items)
+        usage = {name: {"limit": float(cap), "used": need(key), "wanted": need(key), "binding": False}
+                 for name, cap, key in (("budget", budget, "unit_cost"), ("capacity", capacity, "unit_volume"))
+                 if cap is not None}
+        return {"orders": [float(it["order"]) for it in items], "usage": usage,
+                "expected_cost_unconstrained": cost, "expected_cost": cost, "cost_of_limits": 0.0}
+
+    cands = [_candidates(it) for it in items]
+    costs = [[_cost_at(it, q, stockout_cost, holding_cost) for q in c] for it, c in zip(items, cands)]
+    n = sum(len(c) for c in cands)
+    obj = np.concatenate([np.array(c, dtype=float) for c in costs]) if n else np.zeros(0)
+    rows, lo, hi = [], [], []
+    offset = 0
+    for c in cands:                       # exactly one size per item
+        r = np.zeros(n)
+        r[offset:offset + len(c)] = 1.0
+        rows.append(r); lo.append(1.0); hi.append(1.0)
+        offset += len(c)
+    limits = {}
+    for name, cap, key in (("budget", budget, "unit_cost"), ("capacity", capacity, "unit_volume")):
+        if cap is None:
+            continue
+        r = np.concatenate([np.array(c, dtype=float) * float(it.get(key, 1.0)) for it, c in zip(items, cands)])
+        rows.append(r); lo.append(-np.inf); hi.append(float(cap))
+        limits[name] = (r, float(cap))
+    res = milp(c=obj, integrality=np.ones(n), bounds=Bounds(0, 1),
+               constraints=LinearConstraint(np.array(rows), lo, hi))
+    if not res.success:
+        raise ValueError(f"the solver could not find a plan: {res.message}")
+    x = np.round(res.x).astype(int)
+    chosen, offset = [], 0
+    for c in cands:
+        j = int(np.argmax(x[offset:offset + len(c)]))
+        chosen.append(c[j])
+        offset += len(c)
+    chosen = _top_up(items, chosen, stockout_cost, holding_cost, budget, capacity)
+    unconstrained_cost = sum(_cost_at(it, it["order"], stockout_cost, holding_cost) for it in items)
+    constrained_cost = sum(_cost_at(it, q, stockout_cost, holding_cost) for it, q in zip(items, chosen))
+    usage = {}
+    for name, (r, cap) in limits.items():
+        # From the FINAL orders (after the top-up), not the solver's vector.
+        used = float(sum(q * float(it.get("unit_cost" if name == "budget" else "unit_volume", 1.0))
+                         for q, it in zip(chosen, items)))
+        wanted = float(sum(float(it["order"]) * float(it.get("unit_cost" if name == "budget" else "unit_volume", 1.0))
+                           for it in items))
+        usage[name] = {"limit": cap, "used": used, "wanted": wanted, "binding": wanted > cap + 1e-9}
+    return {"orders": chosen, "usage": usage,
+            "expected_cost_unconstrained": unconstrained_cost,
+            "expected_cost": constrained_cost,
+            "cost_of_limits": constrained_cost - unconstrained_cost}

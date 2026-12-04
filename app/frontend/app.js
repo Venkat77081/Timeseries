@@ -11302,27 +11302,31 @@ function renderPlan() {
   const num = (v, dp = 0) => (v == null || Number.isNaN(v) ? "—" : Number(v).toFixed(dp));
   const field = (key, label, step = "any", hint = "") => `
     <label class="plan-field">${label}
-      <input type="number" step="${step}" min="0" value="${esc(String(st[key]))}" data-action="plan-setting" data-key="${key}">
+      <input type="number" step="${step}" min="0" value="${esc(st[key] == null ? "" : String(st[key]))}"
+             ${key === "budget" || key === "capacity" ? 'placeholder="no limit"' : ""} data-action="plan-setting" data-key="${key}">
       ${hint ? `<span class="mono-note">${hint}</span>` : ""}</label>`;
+  const limitsOn = st.budget != null || st.capacity != null;
   const rows = pl.models.map((m) => {
     const on = pl.include.has(m.id);
     const it = pl.items[m.id] || {};
     const r = byId[m.id];
     const cell = (k) => `<input type="number" min="0" step="any" class="plan-cell" value="${esc(String(it[k] ?? ""))}"
-        placeholder="0" data-action="plan-item" data-id="${esc(m.id)}" data-key="${k}" aria-label="${k.replace("_", " ")} for ${esc(m.name)}" ${on ? "" : "disabled"}>`;
+        placeholder="${k.startsWith("unit_") ? "1" : "0"}" data-action="plan-item" data-id="${esc(m.id)}" data-key="${k}" aria-label="${k.replace("_", " ")} for ${esc(m.name)}" ${on ? "" : "disabled"}>`;
     const result = !on ? `<td colspan="5" class="mono-note">not in this plan</td>`
       : !m.has_forecast ? `<td colspan="5" class="mono-note">no forecast yet — run it on the Forecast step</td>`
       : !r ? `<td colspan="5" class="mono-note">…</td>`
       : r.error ? `<td colspan="5" class="mono-note bad">${esc(r.error)}</td>`
       : `<td>${num(r.demand_p50)}</td><td>${num(r.target_stock)}</td>
-         <td class="plan-order">${num(r.order)}</td>
+         <td class="plan-order">${num(r.order)}${r.order_unconstrained != null && r.order_unconstrained !== r.order
+            ? `<br><span class="mono-note">was ${num(r.order_unconstrained)}</span>` : ""}</td>
          <td>${Math.round(r.in_stock_probability * 100)}%</td>
          <td class="mono-note">${esc(r.why)}${r.from_rules ? ` · rules file sets stock on hand + on order to ${num(r.position)}` : ""}${r.calibrated ? "" : " · uncalibrated band"}</td>`;
     return `<tr${on ? "" : ' class="ens-off"'}>
       <td><input type="checkbox" class="elig-checkbox" data-action="plan-include" data-id="${esc(m.id)}" ${on ? "checked" : ""}
                  aria-label="Include ${esc(m.name)}" ${m.has_forecast ? "" : "disabled"}></td>
       <td><b>${esc(m.name)}</b><br><span class="mono-note">${esc(m.target_column || "")}${m.origin ? ` · forecast from ${esc(m.origin)}` : ""}${m.has_forecast ? ` · ${m.horizon} periods` : ""}</span></td>
-      <td>${cell("on_hand")}</td><td>${cell("on_order")}</td>${result}</tr>`;
+      <td>${cell("on_hand")}</td><td>${cell("on_order")}</td>
+      ${limitsOn ? `<td>${cell("unit_cost")}</td><td>${cell("unit_volume")}</td>` : ""}${result}</tr>`;
   }).join("");
   return `
     ${predictSteps(43)}
@@ -11337,6 +11341,8 @@ function renderPlan() {
         ${field("moq", "Minimum order", "1")}
         ${field("pack_size", "Pack size", "1")}
         ${field("error_correlation", "Error correlation across periods", "0.1", "0 = independent · 1 = move together")}
+        ${field("budget", "Purchase budget (shared)", "any", "Σ unit cost × order · blank = none")}
+        ${field("capacity", "Capacity (shared)", "any", "Σ unit volume × order · blank = none")}
         <div class="plan-target">
           <div class="mono-note">Target = stockout ÷ (stockout + holding)</div>
           <div class="plan-target-value">${cr != null ? `P${Math.round(cr * 100)} · in stock ${Math.round(cr * 100)}% of the time` : "—"}</div>
@@ -11353,10 +11359,16 @@ function renderPlan() {
       ${res && res.problems && res.problems.length ? `<div class="banner warn">${res.problems.map((p) => `<div>${esc(p)}</div>`).join("")}</div>` : ""}
 
       <div class="elig-table-wrap"><table class="elig-table">
-        <thead><tr><th>Use</th><th>Model</th><th>On hand</th><th>On order</th><th>Demand P50 over cover</th>
+        <thead><tr><th>Use</th><th>Model</th><th>On hand</th><th>On order</th>
+          ${limitsOn ? "<th>Unit cost</th><th>Unit volume</th>" : ""}<th>Demand P50 over cover</th>
           <th>Target stock</th><th>Order</th><th>In stock</th><th>Why</th></tr></thead>
         <tbody>${rows || `<tr><td colspan="9" class="mono-note">No saved models yet — save one at step 35.</td></tr>`}</tbody>
       </table></div>
+      ${res && res.limits ? `<div class="pill-row" style="margin-top:10px">
+        ${Object.entries(res.limits).map(([name, u]) => `<span class="mono-note${u.binding ? " bad" : ""}">${esc(name)}: ${num(u.used)} of ${num(u.limit)}
+          ${u.binding ? `· binding (the plan wanted ${num(u.wanted)})` : "· not binding"}</span>`).join("")}
+        ${res.cost_of_limits > 0 ? `<span class="mono-note">· the limits add ${num(res.cost_of_limits, 2)} to expected stockout + holding cost</span>` : ""}
+      </div>` : ""}
 
       <div class="foot-row">
         <span>Total to order: <b class="mono">${res ? num(res.total_order) : "—"}</b> units
@@ -11952,7 +11964,12 @@ function handleAction(action, el, e) {
       setEnsembleMembers(null);
       break;
     case "plan-setting":
-      if (state.plan) { state.plan.settings[el.dataset.key] = el.value === "" ? 0 : Number(el.value); recomputePlan(); }
+      if (state.plan) {
+        const k = el.dataset.key;
+        const blankIsNone = k === "budget" || k === "capacity";
+        state.plan.settings[k] = el.value === "" ? (blankIsNone ? null : 0) : Number(el.value);
+        recomputePlan();
+      }
       break;
     case "plan-item":
       if (state.plan) {

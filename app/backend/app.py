@@ -7628,7 +7628,8 @@ def plan_models():
             "horizon": len((last or {}).get("rows") or []),
             "calibrated": bool((last or {}).get("offsets")),
         })
-    return jsonify({"defaults": decision.DEFAULTS, "models": out, "rule_columns": list(decision.RULE_COLUMNS)})
+    return jsonify({"defaults": {**decision.DEFAULTS, **decision.LIMIT_DEFAULTS}, "models": out,
+                    "rule_columns": list(decision.RULE_COLUMNS)})
 
 
 @app.post("/api/plan")
@@ -7638,7 +7639,18 @@ def plan_run():
     cover_periods?, moq?, pack_size?}], rules_csv?: text}. A rules file
     overrides the typed-in values for the models it names."""
     body = request.get_json(silent=True) or {}
-    settings = {**decision.DEFAULTS, **{k: v for k, v in (body.get("settings") or {}).items()
+    raw_settings = body.get("settings") or {}
+    limits = {}
+    for k in decision.LIMIT_DEFAULTS:
+        v = raw_settings.get(k)
+        if v not in (None, ""):
+            try:
+                limits[k] = float(v)
+            except (TypeError, ValueError):
+                return error(f"{k} must be a number, or empty for no limit.")
+            if limits[k] < 0:
+                return error(f"{k} cannot be negative.")
+    settings = {**decision.DEFAULTS, **{k: v for k, v in raw_settings.items()
                                          if k in decision.DEFAULTS}}
     try:
         settings = {k: float(v) for k, v in settings.items()}
@@ -7676,7 +7688,34 @@ def plan_run():
             continue
         total_order += r["order"]
         total_cost += r["expected_cost"]
-        rows.append({**base, **r, "forecast_at": last.get("at"), "origin": last.get("origin")})
+        rows.append({**base, **r, "forecast_at": last.get("at"), "origin": last.get("origin"),
+                     "moq": get("moq", settings["moq"]), "pack_size": get("pack_size", settings["pack_size"]),
+                     "unit_cost": get("unit_cost", 1.0), "unit_volume": get("unit_volume", 1.0)})
+    # Stage 2: the shared limits, solved jointly across every planned model.
+    stage2 = None
+    planned = [r for r in rows if not r.get("error")]
+    if limits and planned:
+        try:
+            stage2 = decision.plan_constrained(
+                planned, stockout_cost=settings["stockout_cost"], holding_cost=settings["holding_cost"],
+                budget=limits.get("budget"), capacity=limits.get("capacity"))
+        except ValueError as exc:
+            return error(str(exc))
+        total_order = 0.0
+        for r, q in zip(planned, stage2["orders"]):
+            r["order_unconstrained"] = r["order"]
+            r["order"] = q
+            if q < r["order_unconstrained"]:
+                short, left = decision.expected_outcomes(r["position"] + q, r["demand_p50"], r["demand_sd"])
+                r["expected_short"], r["expected_left"] = short, left
+                r["expected_cost"] = short * settings["stockout_cost"] + left * settings["holding_cost"]
+                r["in_stock_probability"] = (decision._Phi((r["position"] + q - r["demand_p50"]) / r["demand_sd"])
+                                             if r["demand_sd"] > 0 else float(r["position"] + q >= r["demand_p50"]))
+                binding = [k for k, u in stage2["usage"].items() if u["binding"]]
+                r["why"] = (f"cut from {r['order_unconstrained']:.0f} to fit the shared "
+                            f"{' and '.join(binding) or 'limits'}")
+            total_order += q
+        total_cost = stage2["expected_cost"]
     cr = decision.critical_ratio(settings["stockout_cost"], settings["holding_cost"])
     header = ["model", "order", "target_stock", "on_hand_plus_on_order", "demand_p50_over_cover",
               "cover_periods", "in_stock_probability", "expected_short", "expected_left", "expected_cost", "why"]
@@ -7689,7 +7728,11 @@ def plan_run():
                                    f"{r['position']:.0f}", f"{r['demand_p50']:.1f}", str(r["cover_periods"]),
                                    f"{r['in_stock_probability']:.3f}", f"{r['expected_short']:.2f}",
                                    f"{r['expected_left']:.2f}", f"{r['expected_cost']:.2f}", f"\"{r['why']}\""]))
-    return jsonify({"settings": settings, "critical_ratio": cr, "rows": rows,
+    return jsonify({"settings": {**settings, **{k: limits.get(k) for k in decision.LIMIT_DEFAULTS}},
+                    "limits": stage2 and stage2["usage"],
+                    "expected_cost_unconstrained": stage2 and stage2["expected_cost_unconstrained"],
+                    "cost_of_limits": stage2 and stage2["cost_of_limits"],
+                    "critical_ratio": cr, "rows": rows,
                     "total_order": total_order, "total_expected_cost": total_cost,
                     "problems": problems, "csv": "\n".join(lines) + "\n"})
 
