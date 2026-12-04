@@ -118,30 +118,39 @@ def test_random_forest_disqualified_when_series_is_intermittent():
     assert "Intermittent" in rf.reason
 
 
-def test_random_forest_tree_trend_blocker_only_fires_when_detrending_off():
+def test_a_strong_trend_degrades_a_tree_model_rather_than_hiding_it():
+    """The old rule disqualified trees on a strong trend when detrending was
+    off, and otherwise swapped in a "detrended" variant that leaked the
+    target. Now the standard row stays and is marked degraded, pointing at
+    layer L1."""
     p = _profile(n=250, trend_strength=0.6, detrending_mode="off")
     result = evaluate_model_eligibility(p)
-    rf = next(r for r in result.rows if r.model == "RandomForest")
-    assert rf.status == "disqualified"
-    assert "trend" in rf.reason
+    rf = [r for r in result.rows if r.model == "RandomForest"]
+    assert [r.variant for r in rf] == ["standard"]
+    assert rf[0].status == "degraded"
+    assert "trend" in rf[0].reason and "L1" in rf[0].reason
 
 
-def test_xgboost_auto_detrending_makes_trend_blocker_unreachable():
-    # spec: "under auto the tree trend blocker is unreachable by
-    # construction; only an explicit 'off' can fire it"
-    p = _profile(n=350, trend_strength=0.6, detrending_mode="auto")
+def test_no_tree_model_offers_the_removed_detrended_variant():
+    for mode in ("auto", "forced", "off"):
+        p = _profile(n=350, trend_strength=0.6, detrending_mode=mode)
+        result = evaluate_model_eligibility(p)
+        assert not [r for r in result.rows if r.variant == "detrended"], mode
+
+
+def test_layer_l1_adds_a_hybrid_row_beside_the_standard_one():
+    p = _profile(n=350, trend_strength=0.6, hybrid_enabled=True)
     result = evaluate_model_eligibility(p)
-    xgb = next(r for r in result.rows if r.model == "XGBoost")
-    assert xgb.status == "eligible"
-    assert xgb.variant == "detrended"
+    xgb = {r.variant: r for r in result.rows if r.model == "XGBoost"}
+    assert set(xgb) == {"standard", "hybrid"}
+    assert xgb["hybrid"].status == "eligible"
+    assert xgb["standard"].status == "degraded"
 
 
-def test_xgboost_forced_detrending_always_detrends():
-    p = _profile(n=350, trend_strength=0.05, detrending_mode="forced")
+def test_layer_l1_never_resurrects_a_disqualified_tree():
+    p = _profile(n=50, trend_strength=0.6, hybrid_enabled=True)
     result = evaluate_model_eligibility(p)
-    xgb = next(r for r in result.rows if r.model == "XGBoost")
-    assert xgb.status == "eligible"
-    assert xgb.variant == "detrended"
+    assert [r.variant for r in result.rows if r.model == "XGBoost"] == ["standard"]
 
 
 def test_croston_disqualified_reason_matches_spec_wording():

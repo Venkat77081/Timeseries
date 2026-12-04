@@ -45,6 +45,13 @@ const PIPELINE = [
     { n: 17, label: "Variance",               screen: 26 },
     { n: 18, label: "Seasonality",            screen: 27 },
   ]},
+  // Optimisation layers are chosen here, BEFORE step 20: layer L1 adds
+  // hybrid rows to step 20's table, so it has to be known when that table
+  // is built. Later layers (L2, L5 ...) plug in at 30+ but are switched on
+  // here too, so there is one place that says how this run is set up.
+  { phase: "Optimisation", steps: [
+    { n: "18.5", label: "Layers",             screen: 31 },
+  ]},
   { phase: "E2 · Eligibility", steps: [
     { n: 19, label: "Decision profile",       screen: 13 },
     { n: 20, label: "Thresholds & gate",      screen: 13 },
@@ -296,6 +303,8 @@ const state = {
   phaseEFinished: false,
   // Phase E2 — model eligibility (steps 19-21)
   eligibility: null, // last GET /eligibility response
+  layers: null, // last GET /layers response: [{id, code, name, enabled, implemented, blocked_reason, ...}]
+  layersError: null, // a refused toggle, shown on the layers screen
   eligibilityConfigOpen: false,
   // Phase F — ML feature engineering (steps 22-27)
   featuresResult: null, // last GET /features response
@@ -1540,6 +1549,8 @@ async function enterScreen(target) {
     await loadEligibility(state.deSeriesKey);
   } else if (target === 15 && !state.featuresResult) {
     await loadFeatures(state.deSeriesKey, null);
+  } else if (target === 31) {
+    await loadLayers();
   }
 }
 
@@ -1727,12 +1738,11 @@ async function finishPhaseE() {
   try {
     await api(`/api/files/${state.fileId}/prepare/finish`, { method: "POST" });
     state.phaseEFinished = true;
-    state.screen = 13;
-    render(); // show screen 13's loading state right away
-    // Decisions at 14-18 change what each series is eligible for.
-    state.eligibilitySummary = null;
-    invalidateFeatures();
-    await loadEligibility(state.deSeriesKey);
+    // Step 18.5 sits between Phase E and step 19: which layers are on
+    // decides which rows step 20 builds.
+    state.screen = 31;
+    render();
+    await loadLayers();
   } catch (err) {
     state.fatalError = err.message;
   } finally {
@@ -1740,6 +1750,101 @@ async function finishPhaseE() {
     render();
   }
 }
+
+// ------------------------------------------------- Optimisation layers (step 18.5)
+async function loadLayers() {
+  try {
+    state.layers = (await api(`/api/files/${state.fileId}/layers`)).layers;
+    state.layersError = null;
+  } catch (err) {
+    state.fatalError = err.message;
+  }
+  render();
+}
+
+async function toggleLayer(id) {
+  const layer = (state.layers || []).find((l) => l.id === id);
+  if (!layer || layer.blocked_reason) return;
+  state.busy = true;
+  render();
+  try {
+    const data = await api(`/api/files/${state.fileId}/layers`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ layers: { [id]: { enabled: !layer.enabled } } }),
+    });
+    state.layers = data.layers;
+    state.layersError = null;
+    // Step 20's rows depend on this (L1 adds hybrid rows).
+    state.eligibility = null;
+    state.eligibilitySummary = null;
+    invalidateFeatures();
+  } catch (err) {
+    state.layersError = err.message;
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+async function continueFromLayers() {
+  state.screen = 13;
+  render(); // show screen 13's loading state right away
+  // Decisions at 14-18, and the layers just chosen, change what each
+  // series is eligible for.
+  state.eligibilitySummary = null;
+  invalidateFeatures();
+  await loadEligibility(state.deSeriesKey);
+}
+
+function renderLayersScreen() {
+  const layers = state.layers;
+  if (!layers) return `<div class="card"><div class="subtle">Loading layers…</div></div>`;
+  const on = layers.filter((l) => l.enabled);
+  const cards = layers.map((l) => {
+    const blocked = !!l.blocked_reason;
+    return `
+      <section class="layer-card${blocked ? " blocked" : ""}">
+        <div class="title-row" style="margin:0">
+          <div>
+            <div class="mono-note">${esc(l.code)} · plugs in: ${esc(l.where)}</div>
+            <h3 style="margin:4px 0 0">${esc(l.name)}</h3>
+          </div>
+          <button type="button" class="layer-switch${l.enabled ? " on" : ""}" role="switch"
+                  aria-checked="${l.enabled ? "true" : "false"}"
+                  aria-label="${l.enabled ? "Turn off" : "Turn on"} ${esc(l.name)}"
+                  data-action="layer-toggle" data-id="${esc(l.id)}"
+                  ${blocked || state.busy ? "disabled" : ""}><span></span></button>
+        </div>
+        <p class="subtle" style="margin:10px 0 0">${esc(LAYER_BLURBS[l.id] || "")}</p>
+        ${blocked ? `<div class="layer-blocked">${esc(l.blocked_reason)}</div>` : ""}
+      </section>`;
+  }).join("");
+  return `
+    <div class="card">
+      <div class="title-row">
+        <div>
+          <h2 class="dv" style="margin:0">Optimisation layers</h2>
+          <div class="mono-note">${on.length} of ${layers.length} on${on.length ? " · " + on.map((l) => esc(l.name)).join(" · ") : " · everything off: the run is the same as without layers"}</div>
+        </div>
+      </div>
+      <p class="subtle" style="margin:0 0 16px">Each layer adds a candidate or a view that competes in steps 28–35 like any other model. The standard models always stay in the tables, so you can compare and choose. Changing a layer after fitting clears the fitting results, like changing the split.</p>
+      ${state.layersError ? `<div class="banner error" role="alert" style="margin-bottom:12px">${esc(state.layersError)}</div>` : ""}
+      <div class="layer-grid">${cards}</div>
+      <div class="foot-row">
+        <button class="pill ghost" data-action="goto-screen" data-screen="27">← Back</button>
+        <button class="pill dark" data-action="layers-continue" ${state.busy ? "disabled" : ""}>Continue to eligibility →</button>
+      </div>
+    </div>`;
+}
+
+const LAYER_BLURBS = {
+  hybrid: "Tree models also get a hybrid row: a trend line fitted on each fold's training rows, and the tree learns what the trend misses. The forecast adds the two, so it keeps following a trend instead of flattening out.",
+  intervals: "Prediction bands built from each model's real validation errors at every horizon, reported as P10 / P50 / P90.",
+  ensemble: "Blends models with weights that are at least 0, add to 1 and are capped, picked automatically with a manual override.",
+  online: "After deployment, moves weight toward the models that were right recently each time new actuals arrive.",
+  hierarchy: "Forecasts every level of a hierarchy and reconciles them so the levels add up.",
+  decision: "Turns calibrated forecasts and your costs into order quantities.",
+};
 
 // ------------------------------------------------- Phase E2: model eligibility (steps 19-21)
 async function loadEligibility(seriesKey) {
@@ -2916,6 +3021,7 @@ function render() {
     case 13: html += renderScreen13(); break;
     case 14: html += renderScreen14(); break;
     case 15: html += renderScreen15(); break;
+    case 31: html += renderLayersScreen(); break;
     case 16: html += renderScreen16(); break;
     case 17: html += renderScreen17(); break;
     case 18: html += renderScreen18(); break;
@@ -5649,11 +5755,6 @@ function renderEligibilityConfigForm() {
   const t = el.thresholds;
   return `
     <div class="elig-config-form">
-      <label>detrending_mode
-        <select data-action="elig-detrending-mode">
-          ${el.detrending_modes.map((m) => `<option value="${m}" ${m === el.detrending_mode ? "selected" : ""}>${m}</option>`).join("")}
-        </select>
-      </label>
       ${Object.keys(t).map((k) => `
         <label>${k}
           <input type="number" step="0.01" data-action="elig-threshold" data-key="${k}" value="${t[k]}">
@@ -5859,7 +5960,7 @@ function renderScreen13() {
           <div class="mono-note">observed_frac ${p.observed_frac} · gap_pct ${p.gap_pct}</div>
           <div class="mono-note">zero_pct ${p.zero_pct} · events ${p.n_nonzero_events} · negative ${p.negative}</div>
           <div class="mono-note">known_ahead_exog ${p.n_known_ahead_exog} (${Object.keys(p.known_ahead_exog).filter((k) => p.known_ahead_exog[k]).join(", ") || "none"})</div>
-          <div class="mono-note">est_features ${p.estimated_feature_count} · detrending ${p.detrending_mode}</div>
+          <div class="mono-note">est_features ${p.estimated_feature_count} · L1 hybrid ${p.hybrid_enabled ? "on" : "off"} <span class="subtle">(step 18.5)</span></div>
         </div>
         ${demoted}
         <div class="step-card">
@@ -11334,6 +11435,12 @@ function handleAction(action, el, e) {
       break;
     case "finish-phase-e":
       finishPhaseE();
+      break;
+    case "layer-toggle":
+      toggleLayer(el.dataset.id);
+      break;
+    case "layers-continue":
+      continueFromLayers();
       break;
     case "elig-toggle-row":
       toggleEligibilityRow(el.dataset.id);

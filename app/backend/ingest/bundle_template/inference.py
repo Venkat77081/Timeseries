@@ -702,11 +702,22 @@ def forecast(manifest, prep, model, dates, y_model_space, regressors, h, mode, f
         for col in (tr.get("known_ahead_cols") or []):
             if future_reg is not None and col in future_reg.columns and len(future_reg) >= h:
                 known[col] = list(future_reg[col].iloc[:h])
+        # Layer L1 (hybrid): the model was trained on y - trend(t). Take the
+        # stored trend out of the history the same way, predict the
+        # residual, then add the trend for the next h grid positions back.
+        hybrid = (prep.get("detrending") or {}).get("type") == "hybrid"
+        trend_add = np.zeros(h)
+        y_in = pd.Series(y_model_space).reset_index(drop=True)
+        if hybrid:
+            from pipeline.hybrid import TrendModel, future_trend, trend_for_dates
+            tm = TrendModel.from_json(prep["detrending"])
+            y_in = y_in - trend_for_dates(tm, dates)
+            trend_add = future_trend(tm, dates, h)
         dates_ext, target_ext, reg_ext = extend_for_forecast(
-            pd.Series(dates), pd.Series(y_model_space), regressors, h, prep["frequency"],
+            pd.Series(dates), y_in, regressors, h, prep["frequency"],
             known_ahead=known or None,
         )
-        mean = _ml_predict(model, prep, dates_ext, target_ext, reg_ext, n, h)
+        mean = _ml_predict(model, prep, dates_ext, target_ext, reg_ext, n, h) + trend_add
         stds = np.asarray(model.get("resid_stds") or
                           [float(model.get("resid_std") or 0.0) * np.sqrt(i + 1) for i in range(h)],
                           dtype=float)

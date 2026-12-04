@@ -650,22 +650,17 @@ def _build_ml_features(
     roll_df, _ = generate_rolling_expanding_diff_features(target, shift_amount, m)
     exog_df, _ = generate_exogenous_features(regressors_df, known_ahead_cols, [])
 
+    # No `residual_from_trend` input any more. It was `y_t - trend_t` at the
+    # very row being predicted -- during validation that row's y_t is the
+    # actual being forecast, so every "detrended" tree score read part of
+    # the answer (scrambling the future moved the forecast by up to 5.5 on
+    # a test series; with detrending off it moved by 0.00). Trend handling
+    # for trees is now the L1 hybrid layer (ingest/hybrid.py): the trend is
+    # taken out of the TARGET and added back to the forecast, so no input
+    # can carry a future value. `detrending_mode`, `trend_strength` and
+    # `trend_threshold` stay in the signature so existing callers and
+    # exported bundles keep working; they no longer change the features.
     detrend_df = pd.DataFrame(index=dates.index)
-    if family == "tree":
-        should = detrending_mode == "forced" or (detrending_mode == "auto" and trend_strength > trend_threshold)
-        if should:
-            if transformers.detrend is not None:
-                # Already fitted for this model: evaluate the stored line
-                # across however many rows this call covers rather than
-                # re-estimating it.
-                intercept, slope = transformers.detrend
-                t = np.arange(len(target), dtype=float)
-                detrend_df["residual_from_trend"] = target - (intercept + slope * t)
-            else:
-                resid, dt = apply_detrending(target, trend_strength, detrending_mode, trend_threshold, train_row_count=train_row_count)
-                if resid is not None:
-                    detrend_df["residual_from_trend"] = resid
-                    transformers.detrend = (float(dt.intercept), float(dt.slope))
 
     candidate_df = pd.concat([cal_df, hol_df, lag_df, roll_df, exog_df, detrend_df], axis=1)
     windows = rolling_windows_for(m)

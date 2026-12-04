@@ -60,7 +60,9 @@ DEFAULT_LAYERS_CONFIG = {
   layers produced it.
 
 ### P0.3 One screen: "Optimisation layers"
-A card list placed before step 28 (rail entry "27.5 · Layers"), one card
+**Built (M0):** placed at **step 18.5**, between Phase E and step 19 — not
+27.5 as first sketched — because L1 adds hybrid rows to step 20's table,
+so the layers must be known before that table is built. One card
 per module: what it does in one line, a toggle, its few settings, and —
 when it cannot be used — why (greyed, with the reason, never hidden;
 same convention as step 33's disabled-with-reason rows). L4/L6 cards ask
@@ -272,8 +274,8 @@ MILP plans satisfy every constraint (asserted) and report expected cost.
 
 | Milestone | Contents | Gives the user |
 |---|---|---|
-| **M0** | P0.1, P0.2, P0.3 (switchboard + screen + stored validation forecasts) | the Layers screen, all cards greyed "coming next" except finished ones |
-| **M1** | L1 hybrid + leak fix | trustworthy ML scores; hybrid trees |
+| **M0** ✅ | P0.1, P0.2, P0.3 (switchboard + screen + stored validation forecasts) | the Layers screen, all cards greyed "coming next" except finished ones |
+| **M1** ✅ | L1 hybrid + leak fix | trustworthy ML scores; hybrid trees |
 | **M2** | L5 intervals | P10/P50/P90 in every bundle |
 | **M3** | L2 ensemble | an `Ensemble` candidate competing in 30–35 |
 | **M4** | P0.4 + L3 | re-weighting after deployment (shares work with roadmap step 37) |
@@ -287,8 +289,9 @@ number of series fitted.
 
 ## Decisions needed from you
 
-1. **Leak fix scope (M1):** remove today's leaking "detrended" variant
-   even for users who do not switch L1 on? (Recommended: yes.)
+1. ~~**Leak fix scope (M1):** remove today's leaking "detrended" variant
+   even for users who do not switch L1 on?~~ **Decided: yes, removed for
+   everyone.** A strong trend now marks tree models "degraded" instead.
 2. ~~**Ensemble members (M3):** automatic by default, or always ask?~~
    **Decided 2026-12-04:** automatic by default (eligible → beats seasonal
    naive → de-duplicated → top 6 → weights may still be 0), with a manual

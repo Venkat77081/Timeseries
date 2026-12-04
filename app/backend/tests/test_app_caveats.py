@@ -677,13 +677,13 @@ def test_the_download_default_never_ticks_a_gate_rejected_configuration():
     from ingest.promotion import NOT_ELIGIBLE, RECOMMENDED, REJECTED
 
     rows = [
-        {"model": "XGBoost", "variant": "detrended",
+        {"model": "XGBoost", "variant": "hybrid",
          "base": {"status": RECOMMENDED, "test": {"mase": 0.37}},
          "tuned": {"status": REJECTED, "test": {"mase": 0.36}}},   # the best score of any row
         {"model": "Linear/Ridge/Lasso", "variant": "ols",
          "base": {"status": RECOMMENDED, "test": {"mase": 0.64}}, "tuned": None},
     ]
-    assert appmod._default_download_pick(rows) == ["XGBoost::detrended::base"]
+    assert appmod._default_download_pick(rows) == ["XGBoost::hybrid::base"]
 
     # A NOT_ELIGIBLE row is still skipped, and the benchmark is still the
     # fallback when nothing at all is selectable.

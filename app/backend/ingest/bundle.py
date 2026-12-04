@@ -62,6 +62,7 @@ VENDORED = {
     "pipeline/impute.py": "impute.py",
     "pipeline/features.py": "features.py",
     "pipeline/modeling.py": "modeling.py",
+    "pipeline/hybrid.py": "hybrid.py",
     "pipeline/refit_support.py": "refit.py",
 }
 

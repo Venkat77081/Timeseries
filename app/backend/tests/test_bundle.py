@@ -231,7 +231,8 @@ def _unpack_and_run(blob, tmp_path, extra_args=()):
     ("ARIMA", "standard"),
     ("SARIMA", "seasonal"),
     ("Linear/Ridge/Lasso", "ols"),
-    ("XGBoost", "detrended"),
+    ("XGBoost", "standard"),
+    ("XGBoost", "hybrid"),
 ])
 def test_the_bundle_reproduces_its_own_forecast_in_a_clean_directory(model, variant, tmp_path):
     c, fid, session = _built_session()
@@ -259,8 +260,8 @@ def test_the_recursive_strategy_reproduces_its_forecast_too(tmp_path):
     # per horizon step.
     c, fid, session = _built_session()
     c.post(f"/api/files/{fid}/features/config", json={"forecast_strategy": "recursive"})
-    _seed_step32(session, [("RandomForest", "detrended")])
-    key = "RandomForest::detrended::base"
+    _seed_step32(session, [("RandomForest", "hybrid")])
+    key = "RandomForest::hybrid::base"
     out = _run_refit(c, fid, session, [key])
     assert out["results"][0]["error"] is None, out["results"][0]["error"]
 
@@ -270,6 +271,11 @@ def test_the_recursive_strategy_reproduces_its_forecast_too(tmp_path):
     assert prep["transformer"]["strategy"] == "recursive"
     assert prep["transformer"]["by_step"] is None
     assert prep["transformer"]["selected_features"]
+    # Layer L1: the trend the tree's residual was measured against ships
+    # with the bundle, and inference.py adds it back.
+    assert prep["detrending"]["type"] == "hybrid"
+    assert len(prep["detrending"]["coef"]) >= 2
+    assert "residual_from_trend" not in prep["transformer"]["selected_features"]
 
     root, proc = _unpack_and_run(blob, tmp_path)
     assert proc.returncode == 0, proc.stderr
@@ -569,8 +575,8 @@ def test_a_recursive_model_can_be_stepped_past_the_validated_horizon(tmp_path):
     # It is still unverified accuracy, and the run says so.
     c, fid, session = _built_session(h=4)
     c.post(f"/api/files/{fid}/features/config", json={"forecast_strategy": "recursive"})
-    _seed_step32(session, [("RandomForest", "detrended")])
-    key = "RandomForest::detrended::base"
+    _seed_step32(session, [("RandomForest", "hybrid")])
+    key = "RandomForest::hybrid::base"
     _run_refit(c, fid, session, [key])
     root = _unpack(_bundle_bytes(c, fid, key), tmp_path)
     proc = subprocess.run(

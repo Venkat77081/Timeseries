@@ -174,6 +174,7 @@ from ingest.modeling import linear_params
 # leakage tests can drive it with a recording stub and assert on what each
 # series was passed. See ingest/global_model.py.
 from ingest.modeling import _build_ml_features, _make_ml_estimator, _oos_resid_std
+from ingest.hybrid import HYBRID_VARIANT, fit_trend as fit_hybrid_trend, future_trend, trend_for_dates
 
 # The pooled model's estimator. A gradient-boosted tree is what global
 # models are in practice, and the family is fixed rather than offered as a
@@ -376,6 +377,7 @@ def _upstream_fingerprint(session: dict) -> str | None:
         "features": _features_config(session),
         "pooled": _pooled_config(session),
         "pooled_features": _pooled_features_config(session),
+        "layers": _layers_config(session),
     }
     return json.dumps(parts, sort_keys=True, default=str)
 
@@ -2141,6 +2143,7 @@ def get_eligibility(file_id):
         detrending_mode=cfg["detrending_mode"], thresholds=cfg["thresholds"],
         known_ahead_overrides=_features_config(session)["known_ahead_overrides"],
         n_panel_series=_n_panel_series(session),
+        hybrid_enabled=_layer_on(session, "hybrid"),
     )
     result = evaluate_model_eligibility(profile, cfg["thresholds"])
 
@@ -2320,6 +2323,133 @@ DEFAULT_FEATURES_CONFIG = {
     # a run changes until the user actually answers for a column.
     "known_ahead_overrides": {},
 }
+
+
+# --------------------------------------------------------------------------
+# Optimisation layers (step 27.5). Each is a module the user switches on per
+# run; with all of them off, steps 28-35 run exactly as before. A layer adds
+# a candidate or a view -- it never replaces a model without the numbers
+# being on screen. See PLAN-OPTIMIZATION-LAYERS.md.
+# --------------------------------------------------------------------------
+LAYER_DEFS = {
+    "hybrid": {"code": "L1", "name": "Trend + tree on residuals", "where": "steps 28–29",
+               "implemented": True, "needs": None},
+    "intervals": {"code": "L5", "name": "Calibrated P10 / P50 / P90", "where": "after step 30",
+                  "implemented": False, "needs": None},
+    "ensemble": {"code": "L2", "name": "Combine models", "where": "step 30.5",
+                 "implemented": False, "needs": None},
+    "online": {"code": "L3", "name": "Keep re-weighting after deploy", "where": "Predict",
+               "implemented": False, "needs": "ensemble"},
+    "hierarchy": {"code": "L4", "name": "Make levels add up", "where": "step 5 + after step 30",
+                  "implemented": False, "needs": "levels"},
+    "decision": {"code": "L6", "name": "Turn forecasts into orders", "where": "Plan, after Predict",
+                 "implemented": False, "needs": "intervals"},
+}
+DEFAULT_LAYERS_CONFIG = {
+    "hybrid": {"enabled": False, "trend": "ridge_fourier"},
+    "intervals": {"enabled": False, "quantiles": [0.1, 0.5, 0.9], "method": "conformal"},
+    "ensemble": {"enabled": False, "loss": "mae", "max_weight": 0.6, "members": "auto"},
+    "online": {"enabled": False, "rule": "hedge", "eta": 0.5, "floor": 0.05},
+    "hierarchy": {"enabled": False, "levels": [], "method": "mint_shrink"},
+    "decision": {"enabled": False, "problem": "newsvendor"},
+}
+
+
+def _layers_config(session: dict) -> dict:
+    """Resolved layer settings: defaults with the user's choices on top.
+    Always fresh dicts, so no caller can mutate the defaults."""
+    stored = session.get("layers_config") or {}
+    return {k: {**v, **(stored.get(k) or {})} for k, v in DEFAULT_LAYERS_CONFIG.items()}
+
+
+def _layer_on(session: dict, layer: str) -> bool:
+    return bool(_layers_config(session)[layer]["enabled"]) and LAYER_DEFS[layer]["implemented"]
+
+
+def _layer_blocker(cfg: dict, layer: str) -> str | None:
+    """Why this layer cannot be switched on right now, or None."""
+    d = LAYER_DEFS[layer]
+    if not d["implemented"]:
+        return "Not built yet — planned in a later milestone."
+    needs = d["needs"]
+    if needs == "levels" and not cfg["hierarchy"].get("levels"):
+        return "Declare hierarchy levels at step 5 first."
+    if needs and needs != "levels" and not cfg[needs]["enabled"]:
+        return f"Needs {LAYER_DEFS[needs]['code']} ({LAYER_DEFS[needs]['name']}) switched on."
+    return None
+
+
+def _layers_json(session: dict) -> dict:
+    cfg = _layers_config(session)
+    return {"layers": [
+        {"id": k, **LAYER_DEFS[k], "enabled": bool(cfg[k]["enabled"]) and _layer_blocker(cfg, k) is None,
+         "blocked_reason": _layer_blocker(cfg, k), "settings": {x: y for x, y in cfg[k].items() if x != "enabled"}}
+        for k in LAYER_DEFS
+    ]}
+
+
+@app.get("/api/files/<file_id>/layers")
+def get_layers(file_id):
+    session = require_session(file_id)
+    if not session:
+        return error("Unknown file_id.", 404)
+    return jsonify(_layers_json(session))
+
+
+@app.post("/api/files/<file_id>/layers")
+def update_layers(file_id):
+    """Body: {"layers": {"hybrid": {"enabled": true}, ...}}. A layer that is
+    not built yet, or whose prerequisite is off, is refused rather than
+    silently stored. Switching one off also switches off anything that
+    depends on it. Any change clears steps 28-35 results (fingerprint)."""
+    session = require_session(file_id)
+    if not session:
+        return error("Unknown file_id.", 404)
+    body = request.get_json(silent=True) or {}
+    changes = body.get("layers") or {}
+    if not isinstance(changes, dict):
+        return error("layers must be an object keyed by layer id.")
+    cfg = _layers_config(session)
+    for layer, update in changes.items():
+        if layer not in LAYER_DEFS:
+            return error(f"Unknown layer {layer!r}. Known: {sorted(LAYER_DEFS)}.")
+        if not isinstance(update, dict):
+            return error(f"Settings for {layer!r} must be an object.")
+        cfg[layer] = {**cfg[layer], **update}
+    for layer in LAYER_DEFS:
+        if cfg[layer]["enabled"]:
+            reason = _layer_blocker(cfg, layer)
+            if reason and layer in changes:
+                return error(f"{LAYER_DEFS[layer]['name']}: {reason}")
+            if reason:
+                cfg[layer]["enabled"] = False  # its prerequisite was just switched off
+    was_hybrid = _layer_on(session, "hybrid")
+    session["layers_config"] = cfg
+    _sync_hybrid_selection(session, was_hybrid, _layer_on(session, "hybrid"))
+    return jsonify(_layers_json(session))
+
+
+HYBRID_TREE_MODELS = ("RandomForest", "XGBoost", "LightGBM", "CatBoost")
+
+
+def _sync_hybrid_selection(session: dict, was_on: bool, now_on: bool) -> None:
+    """Keep step 20's saved tick-boxes in step with layer L1.
+
+    A user who already ticked models at step 20 and then switches L1 on
+    gets the hybrid row beside every tree model they ticked; switching it
+    off takes those rows out. Without this an explicit earlier selection
+    silently kept the hybrid rows out of fitting."""
+    if was_on == now_on:
+        return
+    for key, ids in (session.get("eligibility_selection") or {}).items():
+        ids = list(ids or [])
+        if now_on:
+            for model in HYBRID_TREE_MODELS:
+                if f"{model}::standard" in ids and f"{model}::{HYBRID_VARIANT}" not in ids:
+                    ids.append(f"{model}::{HYBRID_VARIANT}")
+        else:
+            ids = [i for i in ids if not i.endswith(f"::{HYBRID_VARIANT}")]
+        session["eligibility_selection"][key] = ids
 
 
 def _features_config(session: dict) -> dict:
@@ -2574,26 +2704,24 @@ def _run_phase_f(session: dict, series_key: str | None, family: str,
     roll_df, roll_c = generate_rolling_expanding_diff_features(target, shift_amount, m)
     exog_df, exog_c = generate_exogenous_features(regressors_df, known_ahead_cols, excluded_cols)
 
+    # The `residual_from_trend` INPUT feature is gone: it was y_t - trend_t
+    # at the predicted row, so it leaked the actual being forecast. Trend
+    # handling for trees is layer L1, which detrends the TARGET instead and
+    # adds the trend back to the forecast. Kept as one explanatory row so
+    # the screen says where the group went rather than silently dropping it.
     detrend_df = pd.DataFrame(index=dates.index)
-    detrend_c: list = []
     detrend_meta = None
-    eligibility_cfg = _eligibility_config(session)
-    if family == "tree":
-        trend_strength, _ = decompose_trend_seasonal(target.iloc[:train_row_count], m)
-        resid, detrend_meta = apply_detrending(
-            target, trend_strength, eligibility_cfg["detrending_mode"],
-            eligibility_cfg["thresholds"]["trend_strength_threshold"], train_row_count=train_row_count,
-        )
-        if resid is not None:
-            detrend_df["residual_from_trend"] = resid
-            detrend_c.append({"group": "detrending", "name": "residual_from_trend", "how": "OLS on t, y - trend, params stored",
-                               "library": "numpy (from-scratch OLS)", "status": "applied", "reason": detrend_meta.reason})
-        else:
-            detrend_c.append({"group": "detrending", "name": "residual_from_trend", "how": "should_detrend formula",
-                               "library": "numpy (from-scratch OLS)", "status": "skipped", "reason": detrend_meta.reason})
-    else:
-        detrend_c.append({"group": "detrending", "name": "residual_from_trend", "how": "trees extrapolate poorly beyond train range",
-                           "library": "-", "status": "skipped", "reason": "not applicable for the linear family"})
+    hybrid_on = _layer_on(session, "hybrid")
+    detrend_c: list = [{
+        "group": "detrending", "name": "residual_from_trend", "how": "removed -- it read the value being predicted",
+        "library": "-", "status": "skipped",
+        "reason": ("layer L1 is on: hybrid rows fit a trend on train rows and model the residual target"
+                   if hybrid_on else
+                   "trend handling for trees is layer L1 (trend + tree on residuals), switched on at step 27.5"),
+    }] if family == "tree" else [{
+        "group": "detrending", "name": "residual_from_trend", "how": "-",
+        "library": "-", "status": "skipped", "reason": "not applicable for the linear family",
+    }]
 
     candidate_df = pd.concat([cal_df, hol_df, lag_df, roll_df, exog_df, detrend_df], axis=1)
     all_candidates = [dataclasses.asdict(c) for c in (cal_c + hol_c + lag_c + roll_c + exog_c)] + detrend_c
@@ -2763,6 +2891,7 @@ def get_features(file_id):
         detrending_mode=elig_cfg["detrending_mode"], thresholds=elig_cfg["thresholds"],
         known_ahead_overrides=_features_config(session)["known_ahead_overrides"],
         n_panel_series=_n_panel_series(session),
+        hybrid_enabled=_layer_on(session, "hybrid"),
     )
     elig_result = evaluate_model_eligibility(profile, elig_cfg["thresholds"])
 
@@ -3113,6 +3242,7 @@ def _series_eligibility(session: dict, series_key: str | None):
         detrending_mode=elig_cfg["detrending_mode"], thresholds=elig_cfg["thresholds"],
         known_ahead_overrides=_features_config(session)["known_ahead_overrides"],
         n_panel_series=_n_panel_series(session),
+        hybrid_enabled=_layer_on(session, "hybrid"),
     )
     result = evaluate_model_eligibility(profile, elig_cfg["thresholds"])
     return result, profile, diagnosis
@@ -3331,6 +3461,10 @@ def _fit_one_model_untransformed(
         trend_strength, _ = decompose_trend_seasonal(fold_train_target, m)
         threshold = elig_cfg["thresholds"]["trend_strength_threshold"]
         fn = fit_forecast_ml_direct if forecast_strategy == "direct" else fit_forecast_ml_recursive
+        if variant == HYBRID_VARIANT:
+            return _fit_hybrid(fn, model_name, pre_test_dates, pre_test_target, pre_test_regressors,
+                               train_row_count, h, m, freq_label, cfg, known_ahead_cols, trend_strength,
+                               threshold, params, with_intervals, imputation_overrides)
         return fn(
             model_name, pre_test_dates, pre_test_target, pre_test_regressors, train_row_count, h, m, freq_label,
             cfg["country"], cfg["subdiv"], known_ahead_cols, elig_cfg["detrending_mode"], trend_strength, threshold,
@@ -3338,6 +3472,42 @@ def _fit_one_model_untransformed(
             imputation_overrides=imputation_overrides,
         )
     raise ValueError(f"no fitter registered for {model_name}")
+
+
+def _fit_hybrid(fn, model_name, dates, target, regressors, train_row_count, h, m, freq_label, cfg,
+                known_ahead_cols, trend_strength, threshold, params, with_intervals, imputation_overrides):
+    """Layer L1: trend on the TRAIN rows, the ML model on `y - trend`, and
+    the trend added back to the forecast (and to both interval bounds).
+
+    The trend is evaluated on every row of the window so the residual
+    series the features are built from is continuous, but it is FITTED on
+    `train_row_count` rows only, and the forecast's trend comes from grid
+    positions after the last train date -- nothing past the origin is
+    read. Runs inside the step 17 transform wrapper, so in a transformed
+    run the trend lives in transformed space, exactly where the bundle's
+    `inference.py` applies it."""
+    train_dates = dates.iloc[:train_row_count]
+    trend_model = fit_hybrid_trend(train_dates, target.iloc[:train_row_count], m)
+    residual = target.reset_index(drop=True) - trend_for_dates(trend_model, dates)
+    residual.index = target.index
+    fc = fn(
+        model_name, dates, residual, regressors, train_row_count, h, m, freq_label,
+        cfg["country"], cfg["subdiv"], known_ahead_cols, "off", trend_strength, threshold,
+        cfg["feature_budget"], params=params, with_intervals=with_intervals,
+        imputation_overrides=imputation_overrides,
+    )
+    add = future_trend(trend_model, train_dates, len(fc.mean))
+    mean = np.asarray(fc.mean, dtype=float) + add
+    lower = None if fc.lower is None else np.asarray(fc.lower, dtype=float) + add
+    upper = None if fc.upper is None else np.asarray(fc.upper, dtype=float) + add
+    info = dict(fc.info or {})
+    info["hybrid"] = {"harmonics": trend_model.harmonics, "slope_per_period": trend_model.coef[1] / trend_model.t_scale}
+    if info.get("label"):
+        info["label"] = f"{info['label']} + trend"
+    fitted = dict(fc.fitted) if fc.fitted else None
+    if fitted is not None:
+        fitted["hybrid_trend"] = trend_model.to_json()
+    return ForecastResult(mean, lower, upper, info, fitted=fitted)
 
 
 def underperforms_benchmark(model_mase: float | None, model_skill: float | None, benchmark_mase: float | None) -> bool:
@@ -3555,6 +3725,23 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
     # where the fitter reported it. It is the visible proof that the pool
     # grows with the origin rather than being the whole file every time.
     fold_pool: dict[str, dict[int, dict]] = {}
+    # Every validation forecast, not just its score (plan P0.1). Layers L2
+    # (blend weights), L3 (starting weights), L4 (error covariance) and L5
+    # (error quantiles per horizon) are all computed from these, without
+    # refitting anything. Scoped by the stale-result fingerprint like the
+    # rest of this result.
+    oof: dict[str, dict[str, list]] = {}
+
+    def _record_oof(key: str, fold_index: int, pos, y_true, y_pred, stride: int) -> None:
+        step = max(1, h * max(1, int(stride or 1)))
+        entry = oof.setdefault(key, {"fold": [], "position": [], "horizon": [], "y_true": [], "y_pred": []})
+        for p_, yt, yp in zip(np.asarray(pos).tolist(), np.asarray(y_true, dtype=float).tolist(),
+                              np.asarray(y_pred, dtype=float).tolist()):
+            entry["fold"].append(int(fold_index))
+            entry["position"].append(int(p_))
+            entry["horizon"].append(int(p_) % step + 1)
+            entry["y_true"].append(yt if math.isfinite(yt) else None)
+            entry["y_pred"].append(yp if math.isfinite(yp) else None)
 
     def _record_fit(key: str, info: dict, fold_index: int) -> None:
         label = (info or {}).get("label")
@@ -3595,6 +3782,7 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
         bench_at[b_pos] = b_mean
         bench_key = f"{BENCHMARK}::benchmark"
         fold_results[bench_key].append(bench_metrics)
+        _record_oof(bench_key, fold.index, b_pos, y_true, b_mean, _bs)
         benchmark_mase_this_fold = bench_metrics.mase
         step_count += 1
         progress_cb(step_count, total_steps, f"fold {fold.index}/{len(folds)} · {BENCHMARK}")
@@ -3620,6 +3808,7 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
                                              None, benchmark_mase_this_fold, fold.index,
                                              y_bench=bench_at[pos])
                 fold_results[key].append(fold_metrics)
+                _record_oof(key, fold.index, pos, y_true_all[pos], mean_arr, stride)
                 origin_info[key] = {"n_origins": n_org, "stride": stride, "points": int(pos.size)}
                 _record_fit(key, info, fold.index)
             except Exception as exc:  # noqa: BLE001 - one model's failure shouldn't sink the whole run
@@ -3747,6 +3936,8 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
                    "train_end_date": f.train_end_date, "validate_start_date": f.validate_start_date, "validate_end_date": f.validate_end_date}
                   for f in folds],
         "rows": rows_out, "pre_ticked": top2,
+        "oof": oof,
+        "layers": [k for k in LAYER_DEFS if _layer_on(session, k)],
         "forecast_strategy": cfg["forecast_strategy"], "horizon": h, "seasonal_period": m,
         "warnings": elig_result.warnings,
         # Step 31's "cost shown first" box, computed where the real budget
@@ -5032,8 +5223,12 @@ def _preprocessing_for(result, ctx, session, series_key, winsorize_idx, raw_targ
         outlier_bounds={confirmed["target_column"]: _winsorize_bounds_json(raw_target, winsorize_idx, dates)}
         if winsorize_idx else {},
         transform=transform,
-        detrending=({"type": "linear", "intercept": detrend[0], "slope": detrend[1]}
-                    if detrend else {"type": "none"}),
+        # Layer L1's trend model when this configuration is a hybrid; the
+        # bundle adds it back after the tree predicts. The old "linear"
+        # entry (a leaking input feature) is no longer produced.
+        detrending=((result.fitted or {}).get("hybrid_trend")
+                    or ({"type": "linear", "intercept": detrend[0], "slope": detrend[1]} if detrend
+                        else {"type": "none"})),
         intermittency_label=ctx["diagnosis"].label,
         seasonality_mode=ctx["prophet_mode"],
         forecast_strategy=ctx["cfg"]["forecast_strategy"],
@@ -5042,6 +5237,9 @@ def _preprocessing_for(result, ctx, session, series_key, winsorize_idx, raw_targ
         calendar={"country": ctx["cfg"]["country"], "subdiv": ctx["cfg"]["subdiv"]},
     )
     doc["min_history_rows"] = _min_history_rows(ctx)
+    # Which optimisation layers were on for the run that produced this
+    # model, so a deployed bundle says how it was made.
+    doc["layers"] = [k for k in LAYER_DEFS if _layer_on(session, k)]
     return doc
 
 

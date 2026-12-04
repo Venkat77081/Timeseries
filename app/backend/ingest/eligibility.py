@@ -211,6 +211,9 @@ class DecisionProfile:
     # taken on trust. None when no break was found. Last in the dataclass
     # because it carries a default and every field above it does not.
     structural_break_detail: dict | None = None
+    # Layer L1 is switched on for this run: tree models get a "hybrid"
+    # row (trend model + tree on the residual) next to their standard one.
+    hybrid_enabled: bool = False
 
 
 def build_decision_profile(
@@ -227,6 +230,7 @@ def build_decision_profile(
     thresholds: dict | None = None,
     known_ahead_overrides: dict[str, bool] | None = None,
     n_panel_series: int = 1,
+    hybrid_enabled: bool = False,
 ) -> DecisionProfile:
     t = thresholds or THRESHOLDS
     observed = pd.to_numeric(train_target, errors="coerce").dropna()
@@ -252,7 +256,7 @@ def build_decision_profile(
         structural_break_detail=break_detail if structural_break else None,
         known_ahead_exog=known_ahead, n_known_ahead_exog=n_known_ahead, estimated_feature_count=est_features,
         detrending_mode=detrending_mode, erratic_sparse=erratic_sparse,
-        n_panel_series=int(n_panel_series),
+        n_panel_series=int(n_panel_series), hybrid_enabled=bool(hybrid_enabled),
     )
 
 
@@ -463,6 +467,20 @@ def _linear_rows(p: DecisionProfile, t: dict) -> list[ModelRow]:
     return [ols, penalised("ridge", "L2 (ridge)"), penalised("lasso", "L1 (lasso)")]
 
 
+def _tree_rows(model: str, min_rows: int, p: DecisionProfile, t: dict) -> list[ModelRow]:
+    """The standard row, plus a hybrid row when layer L1 is on and the
+    standard one is usable. The hybrid never replaces the standard row:
+    both compete, so the user sees what the layer bought."""
+    base = _tree_row(model, min_rows, p, t)
+    if not p.hybrid_enabled or base.status not in ("eligible", "degraded"):
+        return [base]
+    hybrid = ModelRow(model, "hybrid", "ml", "eligible",
+                      f"L1 · trend fitted on train rows + {model} on the residual",
+                      description="A trend line is fitted first and this model learns what the trend misses. "
+                                  "The forecast adds the two, so it keeps following a trend instead of flattening out.")
+    return [base, hybrid]
+
+
 def _tree_row(model: str, min_rows: int, p: DecisionProfile, t: dict) -> ModelRow:
     if not booster_available(model):
         return ModelRow(model, "standard", "ml", "disqualified",
@@ -479,19 +497,17 @@ def _tree_row(model: str, min_rows: int, p: DecisionProfile, t: dict) -> ModelRo
                          "Croston/SBA/TSB candidates instead",
                          description="Your data is mostly zeros with occasional spikes. This kind of model tends to just repeat that pattern rather than predict real demand, so it's excluded here.")
 
-    trend_blocked = p.trend_strength > t["trend_strength_threshold"] and p.detrending_mode == "off"
-    if trend_blocked:
-        return ModelRow(model, "standard", "ml", "disqualified",
-                         f"trend {p.trend_strength} > {t['trend_strength_threshold']} threshold with detrending disabled",
-                         description="There's a strong trend in the data and automatic trend-removal is turned off, so this model can't be trusted to predict beyond the historical range.")
-
-    will_detrend = p.detrending_mode == "forced" or (
-        p.detrending_mode == "auto" and p.trend_strength > t["trend_strength_threshold"]
-    )
-    if will_detrend:
-        return ModelRow(model, "detrended", "ml", "eligible",
-                         f"detrending_mode {p.detrending_mode} · trend {p.trend_strength} > {t['trend_strength_threshold']}",
-                         description="There's a trend in the data, so it's automatically removed before fitting and added back to the predictions afterward.")
+    # The old "detrended" variant is gone: it fed y_t - trend_t as an input
+    # at the predicted row and so read the answer during validation. A
+    # strong trend now DEGRADES the standard row (it still competes, and
+    # loses visibly if it flattens out) and points at layer L1.
+    if p.trend_strength > t["trend_strength_threshold"]:
+        hint = ("the L1 hybrid row next to it handles the trend" if p.hybrid_enabled
+                else "switch on layer L1 (trend + tree on residuals) for a variant that handles it")
+        return ModelRow(model, "standard", "ml", "degraded",
+                         f"trend {p.trend_strength} > {t['trend_strength_threshold']} -- trees cannot extrapolate past "
+                         f"the range they saw; {hint}",
+                         description="There's a strong trend. On its own this model tends to flatten out at the last level it saw.")
     return ModelRow(model, "standard", "ml", "eligible", f"n >= {min_rows} ✓",
                      description="Enough data, and no trend problem to work around.")
 
@@ -573,10 +589,10 @@ def _global_row(p: DecisionProfile, t: dict) -> ModelRow:
 def _ml_rows(p: DecisionProfile, t: dict) -> list[ModelRow]:
     return [
         *_linear_rows(p, t),
-        _tree_row("RandomForest", t["rf_min_rows"], p, t),
-        _tree_row("XGBoost", t["xgb_min_rows"], p, t),
-        _tree_row("LightGBM", t["lgbm_min_rows"], p, t),
-        _tree_row("CatBoost", t["catboost_min_rows"], p, t),
+        *_tree_rows("RandomForest", t["rf_min_rows"], p, t),
+        *_tree_rows("XGBoost", t["xgb_min_rows"], p, t),
+        *_tree_rows("LightGBM", t["lgbm_min_rows"], p, t),
+        *_tree_rows("CatBoost", t["catboost_min_rows"], p, t),
         *_global_rows(p, t),
     ]
 

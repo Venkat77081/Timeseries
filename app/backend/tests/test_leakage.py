@@ -184,7 +184,7 @@ def test_detrending_is_decided_and_fitted_in_the_same_space():
     elig = {"detrending_mode": "auto", "thresholds": {"trend_strength_threshold": 0.3}}
     appmod._fit_one_model_untransformed = spy
     try:
-        appmod._fit_one_model("XGBoost", "detrended", y.iloc[:280], dates.iloc[:280], dates, y,
+        appmod._fit_one_model("XGBoost", "hybrid", y.iloc[:280], dates.iloc[:280], dates, y,
                               pd.DataFrame(index=range(n)), 280, 3, 7, "daily", cfg, [], elig,
                               None, "additive", None, "direct", intermittency_label="Smooth")
     finally:

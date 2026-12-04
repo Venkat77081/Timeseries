@@ -200,7 +200,8 @@ table, .mono-note, .v, .mono { font-variant-numeric: tabular-nums; }
 }
 .rail-step {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
+  /* Wide enough for "18.5" and "32–33" without running into the label. */
+  grid-template-columns: 34px minmax(0, 1fr);
   align-items: center;
   gap: var(--s2);
   width: 100%;
@@ -1493,3 +1494,46 @@ body.modal-open { overflow: hidden; }
 /* Saved-model version tags (v1, v2 … counted per project). */
 .ver-tag { margin-left: 6px; vertical-align: 1px; font-variant-numeric: tabular-nums; }
 .ver-next { white-space: nowrap; }
+
+/* ============================================ optimisation layers (18.5) === */
+.layer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: var(--s4);
+}
+.layer-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  padding: var(--s4);
+}
+.layer-card.blocked { background: var(--surface-2); }
+.layer-card h3 { font-size: 16px; font-weight: 600; }
+.layer-blocked {
+  margin-top: var(--s3);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r-md);
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+  font-size: var(--fs-small);
+}
+.layer-switch {
+  flex: 0 0 auto;
+  width: 52px; height: 30px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--axis);
+  cursor: pointer;
+  display: flex;
+  justify-content: flex-start;
+}
+.layer-switch span {
+  width: 24px; height: 24px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+}
+.layer-switch.on { background: var(--accent); justify-content: flex-end; }
+.layer-switch:disabled { cursor: not-allowed; opacity: .55; }
+.layer-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
