@@ -64,7 +64,8 @@ def test_by_default_the_optimiser_alone_decides_and_zeroes_a_harmful_member():
     assert ens.DEFAULT_CAP == 1.0
     y, preds, folds = _three_models(n=400)
     preds["C::x"] = y + np.random.default_rng(5).normal(30, 40, len(y))     # clearly harmful
-    built = ens.build(_oof(preds, y, folds), ["A::x", "B::x", "C::x"], {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0})
+    built = ens.build(_oof(preds, y, folds), ["A::x", "B::x", "C::x"], {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0},
+                      method="optimised")
     assert built["weights"]["C::x"] < 0.01
     assert built["unused_members"] == ["C::x"]
     assert built["beats_best_member"]
@@ -82,7 +83,8 @@ def test_a_single_qualifier_is_paired_with_seasonal_naive():
 
 def test_a_blend_that_cannot_beat_its_best_member_says_so():
     y, preds, folds = _three_models()
-    built = ens.build(_oof(preds, y, folds), ["A::x", "C::x"], {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0})
+    built = ens.build(_oof(preds, y, folds), ["A::x", "C::x"], {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0},
+                      method="optimised")
     # With the cap lifted the poor member gets ~0, so the blend is ~A:
     # either a marginal gain or an honest "no gain", never a forced 40%.
     assert built["weights"]["C::x"] < 0.15
@@ -114,6 +116,69 @@ def test_auto_members_drop_losers_and_near_duplicates():
     assert chosen == ["A::x", "B::x"]
     reasons = {x["key"]: x["reason"] for x in left}
     assert "correlated" in reasons["A2::x"] and "seasonal naive" in reasons["C::x"]
+
+
+# ------------------------------------------------------- weighting methods
+SCALE = {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0}
+
+
+def test_inverse_error_weights_are_proportional_to_one_over_the_error():
+    y = np.zeros(4)
+    F = np.column_stack([np.full(4, 1.0), np.full(4, 2.0), np.full(4, 4.0)])   # MAE 1, 2, 4
+    np.testing.assert_allclose(ens.weights_for("inverse_error", y, F), np.array([4, 2, 1]) / 7)
+    np.testing.assert_allclose(ens.weights_for("equal", y, F), [1 / 3] * 3)
+
+
+def test_auto_ships_the_method_with_the_best_honest_score():
+    y, preds, folds = _three_models(n=400)
+    built = ens.build(_oof(preds, y, folds), ["A::x", "B::x", "C::x"], SCALE)
+    assert built["method_auto"]
+    best = min(built["method_scores"].values())
+    assert built["method_scores"][built["method"]] <= best * 1.005 + 1e-12
+
+
+def test_a_near_tie_goes_to_the_simpler_method():
+    y, preds, folds = _three_models(n=400)
+    # Two equally good, independent models: every method lands close.
+    built = ens.build(_oof(preds, y, folds), ["A::x", "B::x"], SCALE)
+    s = built["method_scores"]
+    if abs(s["equal"] - min(s.values())) <= 0.005 * min(s.values()):
+        assert built["method"] == "equal"
+
+
+def test_an_early_winner_that_collapses_does_not_take_the_blend_with_it():
+    """The real failure, made exact. On the user's series Ridge won folds
+    1-2, the optimised weights bet on it, it collapsed, and the optimised
+    blend scored 2.02 while equal weights scored 1.46.
+
+    Here every error is a constant: Flaky is perfect in folds 1-2 and +10
+    after; Steady is +1 and Other +1.5 throughout, so only Flaky looks
+    perfect early and both tuned methods bet on it. By hand, the honest
+    scores (folds 2-4) are equal 3.06, optimised 3.67, inverse-error ~4.2,
+    so best-of-3 must ship equal weights."""
+    n = 40
+    folds = np.repeat([1, 2, 3, 4], n // 4)
+    y = np.zeros(n)
+    preds = {"Steady::x": y + 1.0, "Other::x": y + 1.5, "Flaky::x": np.where(folds <= 2, 0.0, 10.0)}
+    built = ens.build(_oof(preds, y, folds), list(preds), SCALE)
+    s = built["method_scores"]
+    assert s["equal"] == pytest.approx((2.5 / 3 + 2 * 12.5 / 3) / 3, rel=1e-3)
+    assert s["optimised"] == pytest.approx(11 / 3, rel=2e-2)
+    assert s["optimised"] > s["equal"] and s["inverse_error"] > s["equal"]
+    assert built["method"] == "equal"
+
+
+def test_a_pinned_method_is_used_even_when_another_scores_better():
+    y, preds, folds = _three_models(n=400)
+    built = ens.build(_oof(preds, y, folds), ["A::x", "B::x", "C::x"], SCALE, method="equal")
+    assert built["method"] == "equal" and not built["method_auto"]
+    assert all(abs(w - 1 / 3) < 1e-3 for w in built["weights"].values())
+
+
+def test_an_unknown_method_is_refused():
+    y, preds, folds = _three_models()
+    with pytest.raises(ValueError):
+        ens.build(_oof(preds, y, folds), ["A::x", "B::x"], SCALE, method="magic")
 
 
 # ---------------------------------------------------------------- end to end
@@ -150,6 +215,13 @@ def test_the_ensemble_runs_through_steps_29_to_35_and_its_bundle_reproduces_itse
     resp = c.post(f"/api/files/{fid}/ensemble", json={"series": "", "members": two}).get_json()["result"]
     row2 = next(x for x in resp["rows"] if x["model"] == "Ensemble")
     assert set(row2["ensemble"]["weights"]) == set(two) and row2["ensemble"]["auto"] is False
+
+    # Pinning a method keeps the member pick; null goes back to best of 3.
+    resp = c.post(f"/api/files/{fid}/ensemble", json={"series": "", "method": "equal"}).get_json()["result"]
+    row3 = next(x for x in resp["rows"] if x["model"] == "Ensemble")
+    assert row3["ensemble"]["method"] == "equal" and set(row3["ensemble"]["weights"]) == set(two)
+    assert set(row3["ensemble"]["method_scores"]) == {"equal", "inverse_error", "optimised"}
+    assert c.post(f"/api/files/{fid}/ensemble", json={"series": "", "method": "magic"}).status_code == 400
 
     tune = run("tune/start", {"tune": [], "carry": ["Ensemble::weighted"]}, "tune/status")
     t_row = next(x for x in tune["rows"] if x["model"] == "Ensemble")

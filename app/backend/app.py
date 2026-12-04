@@ -4268,10 +4268,12 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
                          and f"{r['model']}::{r['variant']}" in oof})
     base = {"model": ens.ENSEMBLE_MODEL, "variant": ens.ENSEMBLE_VARIANT, "family": "ensemble",
             "is_benchmark": False, "tunable": False, "fold_metrics": [], "caveats": []}
+    method = (session.get("ensemble_method") or {}).get(series_key or "") or ens.AUTO
     built = ens.build(oof, members, oof_scale, cap=float(cfg.get("max_weight", ens.DEFAULT_CAP)),
-                      loss=cfg.get("loss", "mae")) if len(members) >= 2 else None
+                      loss=cfg.get("loss", "mae"), method=method) if len(members) >= 2 else None
     meta = {"auto": chosen is None, "auto_members": auto, "left_out": left_out,
-            "candidates": candidates, "members": members}
+            "candidates": candidates, "members": members,
+            "method_requested": method, "methods": list(ens.METHODS), "method_labels": ens.METHOD_LABELS}
     if built is None:
         if len(members) < 2 and chosen is None:
             msg = (f"only {len(members)} model qualifies automatically -- the others do not beat seasonal "
@@ -4302,8 +4304,9 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
                        + " -- it does not help this blend")
     return {
         **base, "failed": False,
-        "fit_label": f"{len([w for w in built['weights'].values() if w > 0])} members"
-                     f"{' · auto' if chosen is None else ' · your pick'}",
+        "fit_label": f"{len([w for w in built['weights'].values() if w > 0])} members · "
+                     f"{ens.METHOD_LABELS[built['method']].lower()}"
+                     f"{' (best of 3)' if built['method_auto'] else ' (your pick)'}",
         "mase": scaled(built["raw_mase"]), "raw_mase": built["raw_mase"],
         "mae": built["mae"], "rmse": None, "mape": None, "smape": None, "skill": None,
         "bias_pct": None, "coverage_95": None, "fold_wins": None, "fold_total": None,
@@ -4313,6 +4316,8 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
         "ensemble": {**meta, "members": members, "left_out": left_out,
                      "weights": built["weights"], "cap": built["cap"], "loss": built["loss"],
                      "beats_best_member": built["beats_best_member"],
+                     "method": built["method"], "method_auto": built["method_auto"],
+                     "method_scores": {m: scaled(v) for m, v in built["method_scores"].items()},
                      "unused_members": built["unused_members"],
                      "member_mase": {k: scaled(v) for k, v in built["member_raw_mase"].items()},
                      "best_member": best, "best_member_mase": scaled(built["member_raw_mase"][best]),
@@ -4322,8 +4327,8 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
 
 @app.post("/api/files/<file_id>/ensemble")
 def set_ensemble_members(file_id):
-    """Body: {"series": key, "members": [...] | null}. null hands the choice
-    back to the automatic rule. Re-solves from the stored step 29
+    """Body: {"series": key, "members": [...] | null, "method": name | null}.
+    null hands that choice back to the automatic rule. Re-solves from the stored step 29
     forecasts -- nothing is refitted -- and clears the step 32-35 results
     that described the old blend."""
     session = require_session(file_id)
@@ -4336,10 +4341,18 @@ def set_ensemble_members(file_id):
     fit = (session.get("fit_results") or {}).get(series_key)
     if not fit or "oof" not in fit:
         return error("Run steps 28-30 for this series first.", 409)
-    members = body.get("members")
-    if members is not None and (not isinstance(members, list) or not all(isinstance(m, str) for m in members)):
-        return error("members must be a list of 'model::variant' keys, or null.")
-    session.setdefault("ensemble_members", {})[series_key] = members
+    # Each field is changed only when it is sent, so picking a method keeps
+    # the member choice and vice versa. null hands either back to "auto".
+    if "members" in body:
+        members = body["members"]
+        if members is not None and (not isinstance(members, list) or not all(isinstance(m, str) for m in members)):
+            return error("members must be a list of 'model::variant' keys, or null.")
+        session.setdefault("ensemble_members", {})[series_key] = members
+    if "method" in body:
+        method = body["method"]
+        if method is not None and method not in ens.METHODS:
+            return error(f"method must be one of {list(ens.METHODS)} or null (best of the three).")
+        session.setdefault("ensemble_method", {})[series_key] = method
     rows = [r for r in fit["rows"] if r["model"] != ens.ENSEMBLE_MODEL]
     row = _ensemble_row(session, series_key or None, rows, fit["oof"], fit.get("oof_scale") or {})
     if row is not None and _layer_on(session, "intervals") and not row.get("failed"):
@@ -5751,7 +5764,8 @@ def _bundle_for(session: dict, series_key: str | None, key: str):
     if result is None or prep is None or result.fitted is None:
         return None
     split_result, _ = _compute_split(session)
-    builder = build_ensemble_bundle if result.fitted.get("kind") == "ensemble" else build_bundle
+    is_ensemble = isinstance(result.fitted, dict) and result.fitted.get("kind") == "ensemble"
+    builder = build_ensemble_bundle if is_ensemble else build_bundle
     built = builder(
         result_json=result.to_json(), fitted=result.fitted, preprocessing=prep,
         history=_history_frame(session, state),

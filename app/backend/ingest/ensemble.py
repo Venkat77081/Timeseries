@@ -139,35 +139,65 @@ def auto_members(rows: list[dict], oof: dict, benchmark_key: str) -> tuple[list[
     return chosen, left_out
 
 
-def _honest(oof, members, scale_by_fold, cap, loss):
-    """(ensemble MASE, per-member MASE, expanding-fold predictions, matrix)."""
-    fold, horizon, y, F = _matrix(oof, members)
-    position = _matrix.last_positions
+# How the weights are set. "auto" scores every method with the same honest
+# expanding-fold rule and keeps the best; ties go to the simpler method
+# (listed simplest first), because tuned weights that only tie a plain
+# average are the overfit-prone choice. Observed on a real series: free
+# weights put 81-86% on Ridge after it won folds 1-2, Ridge then collapsed
+# in fold 3 (MAE 20.6 vs ETS 3.8) and the blend scored 2.03 -- the
+# "forecast combination puzzle", where simple weights beat tuned ones.
+METHODS = ("equal", "inverse_error", "optimised")
+METHOD_LABELS = {"equal": "Equal weights", "inverse_error": "Inverse-error weights",
+                 "optimised": "Optimised weights"}
+AUTO = "auto"
+
+
+def weights_for(method: str, y: np.ndarray, F: np.ndarray, cap: float = DEFAULT_CAP,
+                loss: str = "mae") -> np.ndarray:
+    """Weights by one method, from the rows given (never later ones)."""
+    k = F.shape[1]
+    if k == 1:
+        return np.ones(1)
+    if method == "equal":
+        return np.full(k, 1.0 / k)
+    if method == "inverse_error":
+        err = np.mean(np.abs(y[:, None] - F), axis=0)
+        inv = 1.0 / np.maximum(err, 1e-12)
+        return inv / inv.sum()
+    if method == "optimised":
+        return solve_weights(y, F, cap, loss)
+    raise ValueError(f"unknown weighting method {method!r}; one of {METHODS}")
+
+
+def _honest(fold, y, F, scale_by_fold, method, cap, loss):
+    """(expanding-fold predictions, ensemble MASE) for one method: fold k is
+    blended with weights from folds < k only; fold 1 is not scored."""
     pred = np.full(len(y), np.nan)
     for f in sorted(set(fold.tolist()))[1:]:
         past = fold < f
         if past.sum() >= 5:
-            pred[fold == f] = F[fold == f] @ solve_weights(y[past], F[past], cap, loss)
-    scored = np.isfinite(pred)
+            pred[fold == f] = F[fold == f] @ weights_for(method, y[past], F[past], cap, loss)
+    return pred, _mase_over(fold, y, pred, np.isfinite(pred), scale_by_fold)
 
-    def mase_over(p_):
-        vals = []
-        for f in sorted(set(fold[scored].tolist())):
-            sel = scored & (fold == f)
-            s = scale_by_fold.get(f) or scale_by_fold.get(str(f))
-            if s:
-                vals.append(float(np.mean(np.abs(y[sel] - p_[sel]))) / s)
-        return float(np.mean(vals)) if vals else None
 
-    return (mase_over(pred) if scored.any() else None,
-            {k: mase_over(F[:, i]) for i, k in enumerate(members)} if scored.any() else {},
-            pred, (fold, horizon, y, F, position, scored))
+def _mase_over(fold, y, pred, scored, scale_by_fold) -> float | None:
+    vals = []
+    for f in sorted(set(fold[scored].tolist())):
+        sel = scored & (fold == f)
+        s = scale_by_fold.get(f) or scale_by_fold.get(str(f))
+        if s:
+            vals.append(float(np.mean(np.abs(y[sel] - pred[sel]))) / s)
+    return float(np.mean(vals)) if vals else None
 
 
 def build(oof: dict, members: list[str], scale_by_fold: dict, cap: float = DEFAULT_CAP,
-          loss: str = "mae") -> dict | None:
-    """The ensemble for these members: shipped weights, expanding-fold
-    validation, and the same-fold scores of each member for comparison.
+          loss: str = "mae", method: str = AUTO) -> dict | None:
+    """The ensemble for these members.
+
+    Every weighting method is scored honestly (expanding-fold, same points
+    for all); `method="auto"` ships the best, else the one asked for. The
+    shipped weights are that method applied to ALL folds. Members are
+    scored on the same points so the comparison is like-for-like.
 
     `scale_by_fold` maps fold -> that fold's in-sample naive MAE (the MASE
     denominator), so the numbers line up with the step 30 table."""
@@ -178,38 +208,38 @@ def build(oof: dict, members: list[str], scale_by_fold: dict, cap: float = DEFAU
     position = _matrix.last_positions
     if len(y) < 5:
         return None
-    weights = solve_weights(y, F, cap, loss)
-    folds = sorted(set(fold.tolist()))
 
-    ens_pred = np.full(len(y), np.nan)
-    for f in folds[1:]:
-        past = fold < f
-        if past.sum() < 5:
-            continue
-        w_f = solve_weights(y[past], F[past], cap, loss)
-        ens_pred[fold == f] = F[fold == f] @ w_f
+    runs = {m: _honest(fold, y, F, scale_by_fold, m, cap, loss) for m in METHODS}
+    scores = {m: r[1] for m, r in runs.items()}
+    if method == AUTO:
+        valid = [m for m in METHODS if scores[m] is not None]
+        if not valid:
+            return None
+        # Simplest first, so a tie (within 0.5%) keeps the simpler method.
+        chosen = valid[0]
+        for m in valid[1:]:
+            if scores[m] < scores[chosen] * 0.995:
+                chosen = m
+    elif method in METHODS:
+        chosen = method
+    else:
+        raise ValueError(f"unknown weighting method {method!r}; one of {METHODS} or {AUTO!r}")
+    ens_pred, ens_mase = runs[chosen]
     scored = np.isfinite(ens_pred)
-    if not scored.any():
+    if not scored.any() or ens_mase is None:
         return None
+    weights = weights_for(chosen, y, F, cap, loss)
 
-    def mase_over(pred) -> float | None:
-        vals = []
-        for f in sorted(set(fold[scored].tolist())):
-            sel = scored & (fold == f)
-            s = scale_by_fold.get(f) or scale_by_fold.get(str(f))
-            if s:
-                vals.append(float(np.mean(np.abs(y[sel] - pred[sel]))) / s)
-        return float(np.mean(vals)) if vals else None
-
-    member_scores = {k: mase_over(F[:, i]) for i, k in enumerate(members)}
-    ens_mase = mase_over(ens_pred)
+    member_scores = {k: _mase_over(fold, y, F[:, i], scored, scale_by_fold) for i, k in enumerate(members)}
     best_key = min(member_scores, key=lambda k: member_scores[k] if member_scores[k] is not None else np.inf)
-    gain = (ens_mase is not None and member_scores.get(best_key) is not None
-            and ens_mase < member_scores[best_key])
+    gain = (member_scores.get(best_key) is not None and ens_mase < member_scores[best_key])
     return {
+        "method": chosen,
+        "method_auto": method == AUTO,
+        "method_scores": scores,
         "beats_best_member": bool(gain),
-        # Members the optimiser gave (practically) nothing: they were picked
-        # but do not help, which is said rather than silently kept.
+        # Members a method gave (practically) nothing: picked, but not
+        # helping, which is said rather than silently kept.
         "unused_members": [k for k, w in zip(members, weights) if w < 0.01],
         "members": members,
         "weights": {k: round(float(w), 4) for k, w in zip(members, weights)},

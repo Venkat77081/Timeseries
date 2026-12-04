@@ -6614,7 +6614,7 @@ function renderFitRow(r, folds) {
       <td>${r.skill != null ? r.skill.toFixed(2) : lowEvidenceCell(r)}</td>
       <td>${r.bias_pct != null ? (r.bias_pct > 0 ? "+" : "") + r.bias_pct.toFixed(1) + "%" : "—"}</td>
       <td>${r.coverage_95 != null ? r.coverage_95.toFixed(2) : lowEvidenceCell(r)}${calibratedCoverageNote(r.calibrated, "cross-fold")}</td>
-      <td>${r.is_benchmark ? "—" : `${r.fold_wins}/${r.fold_total}`}</td>
+      <td>${r.is_benchmark || r.fold_wins == null ? "—" : `${r.fold_wins}/${r.fold_total}`}</td>
       <td class="mono-note">${r.caveats.length ? `⚠ ${r.caveats.length}` : ""}${
         r.mase == null && r.mae == null && r.rmse == null
           ? ` <span title="every metric for this row came back undefined — the validation window it was scored on holds no usable actuals">no score</span>`
@@ -7920,7 +7920,7 @@ function renderEnsemblePanel(fit) {
     ? `<div class="banner warn">${esc(row.error || "No ensemble")}</div>`
     : `<div class="mono-note">Ensemble MASE <b>${row.mase != null ? row.mase.toFixed(2) : "—"}</b>
          vs best member ${esc((e.best_member || "").replace("::", " · "))} <b>${e.best_member_mase != null ? e.best_member_mase.toFixed(2) : "—"}</b>
-         on the same points · weights ≥ 0, sum 1${e.cap && e.cap < 1 ? `, each ≤ ${pct(e.cap)}` : ", chosen by the optimiser"} · ${esc((row.caveats || [])[0] || "")}</div>`;
+         on the same points · ${esc((row.caveats || [])[0] || "")}</div>`;
   return `
     <div class="card" style="margin-top:14px">
       <div class="title-row">
@@ -7930,6 +7930,7 @@ function renderEnsemblePanel(fit) {
         </div>
         ${e.auto ? "" : `<button class="pill ghost" data-action="ens-auto" ${state.busy ? "disabled" : ""}>Back to automatic</button>`}
       </div>
+      ${renderEnsembleMethods(e)}
       <div class="elig-table-wrap"><table class="elig-table">
         <thead><tr><th>Use</th><th>Model</th><th>Own MASE (same points)</th><th>Weight</th><th></th></tr></thead>
         <tbody>${lines}</tbody>
@@ -7938,7 +7939,38 @@ function renderEnsemblePanel(fit) {
     </div>`;
 }
 
+/**
+ * How the weights are set. All three methods are scored with the same
+ * honest rule (weights from earlier folds only); "Best of 3" ships the
+ * lowest, ties going to the simpler one. The scores are shown so the
+ * choice can be checked, and any method can be pinned instead.
+ */
+function renderEnsembleMethods(e) {
+  const scores = e.method_scores || {};
+  if (!Object.keys(scores).length) return "";
+  const labels = e.method_labels || {};
+  const requested = e.method_requested || "auto";
+  const btn = (value, label, extra = "") => `
+    <button class="pill${requested === value ? " dark" : " ghost"}" data-action="ens-method" data-method="${value}"
+            aria-pressed="${requested === value}" ${state.busy ? "disabled" : ""}>${label}${extra}</button>`;
+  const score = (m) => (scores[m] != null ? scores[m].toFixed(2) : "—");
+  return `
+    <div class="pill-row" style="margin:10px 0" role="group" aria-label="Weighting method">
+      <span class="mono-note">Weights:</span>
+      ${btn("auto", "Best of 3")}
+      ${(e.methods || []).map((m) => btn(m, esc(labels[m] || m),
+        ` <span class="pill-score">${score(m)}${e.method === m ? " ✓" : ""}</span>`)).join("")}
+    </div>
+    <div class="mono-note">Each method's honest MASE (weights learned only from earlier folds; lower is better).
+      ${e.method_auto ? `Best of 3 picked <b>${esc(labels[e.method] || e.method)}</b>; a near-tie goes to the simpler method.`
+                       : `Pinned to <b>${esc(labels[e.method] || e.method)}</b>.`}</div>`;
+}
+
 async function setEnsembleMembers(members) {
+  return updateEnsemble({ members });
+}
+
+async function updateEnsemble(change) {
   const fit = state.fitResult;
   if (!fit) return;
   state.busy = true;
@@ -7946,11 +7978,20 @@ async function setEnsembleMembers(members) {
   try {
     const data = await api(`/api/files/${state.fileId}/ensemble`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ series: fit.series_key || "", members }),
+      body: JSON.stringify({ series: fit.series_key || "", ...change }),
     });
     applyFitResult(data.result);
     state.fitResult = data.result;
     state.tuneResult = null;
+    // A blend that no longer beats its best member is not carried to step
+    // 32 by default -- the same rule as on first load, applied after every
+    // change. The user can still tick it back.
+    const ensRow = (data.result.rows || []).find((r) => r.model === "Ensemble");
+    if (ensRow && state.fitCarry) {
+      const key = "Ensemble::weighted";
+      if (ensRow.failed || ensRow.no_gain) state.fitCarry.delete(key); else state.fitCarry.add(key);
+      saveTickPlan();
+    }
   } catch (err) {
     state.fatalError = err.message;
   } finally {
@@ -11539,6 +11580,9 @@ function handleAction(action, el, e) {
     }
     case "ens-auto":
       setEnsembleMembers(null);
+      break;
+    case "ens-method":
+      updateEnsemble({ method: el.dataset.method === "auto" ? null : el.dataset.method });
       break;
     case "layers-continue":
       continueFromLayers();
