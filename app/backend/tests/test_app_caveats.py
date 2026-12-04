@@ -1617,20 +1617,25 @@ def test_the_features_summary_marks_a_classical_only_series_skipped():
     import io
     import app as appmod
 
-    # Short history plus four known-ahead flags. Step 19's feature-count
+    # Short history plus thirty known-ahead flags. Step 19's feature-count
     # ESTIMATE is 12 lags + 12 window stats + 9 calendar + 4 per
-    # known-ahead exog = 49, against ~140 training rows: an obs-to-feature
-    # ratio of 2.9, under the 3x floor that disqualifies the linear
-    # family. RandomForest needs 200 rows and XGBoost 300, so neither
-    # survives either -- no ML candidate at all, which is the case under
-    # test.
+    # known-ahead exog = 153, against ~140 training rows: an obs-to-feature
+    # ratio under 1x. Between 1x and 3x the gate deliberately keeps Ridge
+    # and Lasso as "degraded" (the penalty is what makes the fit possible),
+    # so with the four flags this fixture used to carry (ratio 2.9x) the
+    # series still had an ML candidate and was never skipped. Below 1x
+    # even the penalised fits are out. RandomForest needs 200 rows and
+    # the boosters 300, so no ML candidate survives -- the case under
+    # test. (Daily series need 180 periods for the split, so the history
+    # cannot simply be shortened instead.)
+    n_flags = 30
     n, rng = 200, np.random.default_rng(21)
     frames = []
     for s in range(2):
         dates = pd.date_range("2024-01-01", periods=n, freq="D")
         v = np.where(rng.random(n) < 0.18, rng.integers(1, 9, n), 0).astype(float)
         frame = pd.DataFrame({"date": dates.strftime("%Y-%m-%d"), "sku": f"Q{s}", "value": v})
-        for k in range(4):
+        for k in range(n_flags):
             frame[f"promo_{k}"] = (rng.random(n) < 0.1).astype(int)
         frames.append(frame)
     csv = pd.concat(frames, ignore_index=True).to_csv(index=False)
@@ -1641,7 +1646,7 @@ def test_the_features_summary_marks_a_classical_only_series_skipped():
     c.post(f"/api/files/{fid}/gate", json={"seasonal_period": 7})
     c.post(f"/api/files/{fid}/confirm", json={
         "date_column": "date", "target_column": "value", "group_keys": ["sku"],
-        "regressors": [f"promo_{k}" for k in range(4)]})
+        "regressors": [f"promo_{k}" for k in range(n_flags)]})
     c.post(f"/api/files/{fid}/clean/apply", json={})
     c.post(f"/api/files/{fid}/split", json={"horizon_count": 7, "horizon_unit": "period",
                                             "seasonal_period": 7})
