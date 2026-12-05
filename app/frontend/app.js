@@ -111,40 +111,87 @@ function pipelinePos(screen) {
   return i === -1 ? -1 : i;
 }
 
+// The seven phases the top bar's stepper shows. Each groups PIPELINE
+// phases (by their key letter) or Predict screens; the sub-tab row under
+// the stepper lists the current phase's screens. One screen can carry
+// several steps (step 19-21 is one table), so tabs are per screen.
+const PHASES = [
+  { label: "Ingest",  groups: ["A · Ingest"] },
+  { label: "Clean",   groups: ["B · Clean"] },
+  { label: "Profile", groups: ["C · Profile"] },
+  { label: "Prepare", groups: ["D · Split", "E · Prepare", "Optimisation"] },
+  { label: "Models",  groups: ["E2 · Eligibility", "F · Features", "G · Model"], until: 18 },
+  { label: "Deploy",  groups: ["G · Model"], from: 20, predict: [40, 41, 42] },
+  { label: "Plan",    predict: [43] },
+];
+// Short names for screens that hold several steps, so a tab reads as a place.
+const TAB_LABELS = { 13: "Eligibility", 15: "Features", 16: "Fit & validate", 17: "Tuning", 18: "Test & select" };
+
+function phaseTabs(ph) {
+  const tabs = [];
+  const seen = new Set();
+  for (const st of ALL_STEPS) {
+    if (!(ph.groups || []).includes(st.phase)) continue;
+    const pos = pipelinePos(st.screen);
+    if (ph.until != null && pos > pipelinePos(ph.until)) continue;
+    if (ph.from != null && pos < pipelinePos(ph.from)) continue;
+    if (seen.has(st.screen)) { tabs.find((t) => t.screen === st.screen).nLast = st.n; continue; }
+    seen.add(st.screen);
+    tabs.push({ screen: st.screen, n: st.n, nLast: st.n, label: TAB_LABELS[st.screen] || st.label, predict: false });
+  }
+  for (const sc of ph.predict || []) {
+    const st = PREDICT_STEPS.find((x) => x.screen === sc);
+    if (st) tabs.push({ screen: sc, n: null, label: st.label, predict: true });
+  }
+  return tabs;
+}
+
+function phaseOfScreen(screen) {
+  return PHASES.findIndex((ph) => phaseTabs(ph).some((t) => t.screen === screen));
+}
+
 function renderRail() {
   const cur = state.screen;
   const curPos = pipelinePos(cur);
   const reachedPos = Math.max(state.maxPos || 0, curPos);
-  railEl.innerHTML = `
-    <button class="rail-brand" data-action="go-home" title="Back to the start">
-      <span class="dot"></span> Forecast Studio
-    </button>
-    ${PIPELINE.map((p) => `
-      <div class="rail-phase">${esc(p.phase)}</div>
-      ${p.steps.map((st) => {
-        const pos = pipelinePos(st.screen);
-        const current = st.screen === cur;
-        const done = !current && pos < curPos;
-        const reachable = pos <= reachedPos;
-        return `<button class="rail-step${done ? " done" : ""}${current ? " current" : ""}"
-                        data-action="goto-screen" data-screen="${st.screen}"
-                        ${reachable ? "" : "disabled"}
-                        ${current ? 'aria-current="step"' : ""}>
-                  <span class="n"><span>${st.n}</span></span>
-                  <span>${esc(st.label)}</span>
-                </button>`;
+  const curPhase = phaseOfScreen(cur);
+  const reachable = (t) => (t.predict ? predictReach(t.screen) : pipelinePos(t.screen) <= reachedPos);
+  const phaseBtns = PHASES.map((ph, i) => {
+    const tabs = phaseTabs(ph);
+    const target = tabs.find(reachable);
+    const isPredict = tabs.every((t) => t.predict);
+    const current = i === curPhase;
+    // Training phases are done once the run is past them; the predict-side
+    // phases are never "done", they are places you go back to.
+    const done = !current && curPhase !== -1 && !isPredict && i < curPhase && curPos !== -1;
+    const action = target && target.predict ? "predict-goto" : "goto-screen";
+    return `<button class="phase${current ? " current" : ""}${done ? " done" : ""}"
+                    data-action="${action}" data-screen="${target ? target.screen : ""}"
+                    ${target ? "" : "disabled"} ${current ? 'aria-current="step"' : ""}>
+              <span class="phase-dot">${done ? "✓" : i + 1}</span><span>${esc(ph.label)}</span>
+            </button>`;
+  }).join("");
+  const tabs = curPhase === -1 ? [] : phaseTabs(PHASES[curPhase]);
+  const tabRow = tabs.length ? `<div class="subtabs" role="navigation" aria-label="Steps in this phase">
+      ${tabs.map((t) => {
+        const on = t.screen === cur;
+        const num = t.n == null ? "" : `<span class="n">${t.n === t.nLast ? t.n : `${String(t.n).split("–")[0]}–${String(t.nLast).split("–").pop()}`}</span>`;
+        return `<button class="subtab${on ? " current" : ""}" data-action="${t.predict ? "predict-goto" : "goto-screen"}"
+                        data-screen="${t.screen}" ${reachable(t) ? "" : "disabled"} ${on ? 'aria-current="page"' : ""}>
+                  ${num}<span>${esc(t.label)}</span></button>`;
       }).join("")}
-    `).join("")}
-    <div class="rail-phase">Predict</div>
-    ${PREDICT_STEPS.map((st) => `
-      <button class="rail-step${cur === st.screen ? " current" : ""}"
-              data-action="predict-goto" data-screen="${st.screen}"
-              ${predictReach(st.screen) ? "" : "disabled"}
-              ${cur === st.screen ? 'aria-current="step"' : ""}>
-        <span class="n"><span>${st.n}</span></span>
-        <span>${esc(st.label)}</span>
-      </button>`).join("")}
-    <div class="rail-foot">${themeToggle()}</div>
+    </div>` : "";
+  railEl.innerHTML = `
+    <div class="appbar-row">
+      <button class="rail-brand" data-action="go-home" title="Back to the start">
+        <svg class="brand-mark" viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="7"/><path d="M6 17 L11 11 L15 14 L20 8"/></svg>
+        <span>Forecast Studio</span>
+      </button>
+      ${state.filename ? `<span class="run-chip" title="${esc(state.filename)}">${esc(state.filename)}</span>` : ""}
+      <nav class="phases" aria-label="Phases">${phaseBtns}</nav>
+      <div class="appbar-end">${themeToggle()}</div>
+    </div>
+    ${tabRow}
   `;
   railEl.querySelectorAll("[data-action]").forEach((el) =>
     el.addEventListener("click", () => handleAction(el.dataset.action, el)));
@@ -3076,7 +3123,7 @@ function render() {
   document.body.classList.toggle("at-home", atHome);
   // The legacy chip strip only covers Phase A; past that the rail is the
   // navigation, so it would be a second, worse copy of the same thing.
-  stepsEl.hidden = atHome || state.screen >= 5;
+  stepsEl.hidden = true;  // the top bar's sub-tabs replace this strip
   stepsEl.querySelectorAll(".step").forEach((el) => {
     const n = Number(el.dataset.step);
     el.classList.toggle("active", n === Math.min(state.screen, 4));
@@ -10791,12 +10838,15 @@ function renderHome() {
          </ul>
          ${count > recent.length ? `<p class="home-card-note">and ${count - recent.length} more</p>` : ""}`;
 
-  const phaseChips = PIPELINE.map((ph) => {
-    const [letter, name] = ph.phase.split(" · ");
+  // The same seven phases the top bar's stepper shows, so the page that
+  // introduces the run names its parts the way the run itself does.
+  const phaseChips = PHASES.map((ph, i) => {
+    const tabs = phaseTabs(ph);
+    const count = tabs.length;
     return `<div class="home-phase">
-      <span class="home-phase-k">${esc(letter)}</span>
-      <span class="home-phase-n">${esc(name)}</span>
-      <span class="home-phase-c">${ph.steps.length} step${ph.steps.length === 1 ? "" : "s"}</span>
+      <span class="home-phase-k">${i + 1}</span>
+      <span class="home-phase-n">${esc(ph.label)}</span>
+      <span class="home-phase-c">${count} screen${count === 1 ? "" : "s"}</span>
     </div>`;
   }).join("");
 
@@ -10805,7 +10855,7 @@ function renderHome() {
     <header class="home-hero">
       <div class="home-hero-copy">
         <div class="home-brand-row">
-          <div class="home-brand"><span class="dot"></span> Forecast Studio</div>
+          <div class="home-brand"><svg class="brand-mark" viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="7"/><path d="M6 17 L11 11 L15 14 L20 8"/></svg> Forecast Studio</div>
           ${themeToggle()}
         </div>
         <h1>A forecast you can hand to someone else.</h1>
@@ -10853,7 +10903,7 @@ function renderHome() {
     <section class="home-pipeline">
       <div class="home-pipeline-head">
         <h3>What a training run walks through</h3>
-        <span class="mono-note">${PIPELINE.length} phases · ${ALL_STEPS.length} steps · every one of them a screen</span>
+        <span class="mono-note">${PHASES.length} phases · ${ALL_STEPS.length} steps</span>
       </div>
       <div class="home-phases">${phaseChips}</div>
     </section>

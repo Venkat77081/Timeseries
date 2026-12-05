@@ -14,129 +14,146 @@
    the same numbers, which is the relief rule.
    ========================================================================== */
 
-/* Inter is gone: the body font is now the reference mock's Segoe UI stack,
-   which is already on the machine. Only the mono face is fetched. */
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+/* Two looks, one switch. Light is "Clean SaaS": white cards with soft
+   shadows, roomy spacing, Inter. Dark is "Data-dense pro": flat panels,
+   tighter type and spacing, numbers in JetBrains Mono. Both use the indigo
+   accent. Only tokens change between them, plus a few `[data-theme=dark]`
+   rules at the end of this file for the structural differences. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 :root {
   color-scheme: light;
 
   /* -- surfaces ------------------------------------------------------- */
-  --bg:            #f1f1ef;   /* page plane, stepped down for card separation */
-  --surface:       #fcfcfb;   /* cards AND chart surface (validator light)    */
-  --surface-2:     #f6f6f4;   /* inset panels, table headers                  */
-  --surface-3:     #eeeeec;   /* hover on inset                               */
+  --bg:            #f6f7fb;
+  --surface:       #ffffff;
+  --surface-2:     #f2f3f8;
+  --surface-3:     #e9ebf3;
   --rail:          #ffffff;
 
   /* -- ink ------------------------------------------------------------ */
-  --ink:           #0b0b0b;
-  --ink-2:         #52514e;
-  --ink-muted:     #898781;
+  --ink:           #11132a;
+  --ink-2:         #474a63;
+  --ink-muted:     #6b6e86;
   --ink-on-accent: #ffffff;
 
   /* -- lines ---------------------------------------------------------- */
-  --border:        rgba(11, 11, 11, .10);
-  --border-strong: rgba(11, 11, 11, .18);
-  --grid:          #e1e0d9;
-  --axis:          #c3c2b7;
+  --border:        #e4e6ef;
+  --border-strong: #d2d5e3;
+  --grid:          #e6e8f0;
+  --axis:          #c5c8d8;
 
-  /* -- accent (categorical slot 1) ------------------------------------ */
-  --accent:        #2a78d6;
-  --accent-hover:  #256abf;
-  --accent-soft:   #eaf2fd;
-  --accent-ring:   rgba(42, 120, 214, .32);
+  /* -- accent: indigo -------------------------------------------------- */
+  --accent:        #4f46e5;
+  --accent-hover:  #4338ca;
+  --accent-soft:   #eef0ff;
+  --accent-ring:   rgba(79, 70, 229, .30);
+  --accent-text:   #4338ca;
 
   /* -- categorical series --------------------------------------------- */
-  --series-1: #2a78d6;
+  --series-1: #4f46e5;
   --series-2: #eb6834;
-  --series-3: #1baf7a;
-  --series-4: #eda100;
+  --series-3: #0d9488;
+  --series-4: #d97706;
 
-  /* -- status (fixed, never themed) ----------------------------------- */
-  --good:      #0ca30c;
-  --warning:   #fab219;
+  /* -- status ----------------------------------------------------------- */
+  --good:      #0f7a54;
+  --warning:   #d99100;
   --serious:   #ec835a;
-  --critical:  #d03b3b;
-  --good-soft:     #e9f7e9;
-  --warning-soft:  #fdf4e0;
-  --critical-soft: #fbeaea;
-  --good-ink:      #076b07;
-  --warning-ink:   #7a5600;
-  --critical-ink:  #8f2323;
+  --critical:  #c0362c;
+  --good-soft:     #e7f6ef;
+  --warning-soft:  #fff6e5;
+  --critical-soft: #fdecea;
+  --good-ink:      #0f6b4a;
+  --warning-ink:   #8a5300;
+  --critical-ink:  #a3261b;
 
   /* -- type ------------------------------------------------------------ */
-  /* The type scale comes from the reference mock the user supplied: the
-     Segoe UI stack and a 15px body, against the 13.5px we had. The old
-     scale was a reading-measure scale applied to screens that are mostly
-     dense tables, and it read as zoomed out -- the rail label at 12.5px
-     was the worst of it. Every step up here is from that file. */
-  --font: 'Segoe UI', system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
-  --mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  --num:  var(--font);
 
-  --fs-display: 25px;
-  --fs-title:   18px;
-  --fs-body:    15px;
-  --fs-small:   14px;
+  --fs-display: 26px;
+  --fs-title:   17px;
+  --fs-body:    14.5px;
+  --fs-small:   13.5px;
   --fs-micro:   12.5px;
-  --fs-rail:    14.5px;
+  --fs-rail:    14px;
 
   /* -- space (4px base) ------------------------------------------------ */
   --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
   --s5: 20px; --s6: 24px; --s7: 32px; --s8: 44px;
+  --row-pad: 11px;
 
-  --r-sm: 6px; --r-md: 9px; --r-lg: 14px; --r-pill: 999px;
+  --r-sm: 8px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
 
-  --shadow-1: 0 1px 2px rgba(11, 11, 11, .05);
-  --shadow-2: 0 1px 3px rgba(11, 11, 11, .07), 0 6px 16px -8px rgba(11, 11, 11, .12);
-  --shadow-pop: 0 8px 28px -10px rgba(11, 11, 11, .28);
+  --shadow-1: 0 1px 2px rgba(17, 19, 42, .04), 0 6px 20px rgba(17, 19, 42, .05);
+  --shadow-2: 0 1px 3px rgba(17, 19, 42, .06), 0 10px 28px -10px rgba(17, 19, 42, .14);
+  --shadow-pop: 0 12px 32px -12px rgba(17, 19, 42, .30);
 
-  --rail-w: 236px;
+  --rail-w: 0px;
 }
 
 /* ------------------------------------------------------------ theming ---
-   One dark block, applied by an explicit `data-theme="dark"` on <html>.
-   The app sets that attribute on load from the stored choice, defaulting
-   to light -- so the toggle in the rail is the single thing that decides,
-   and there is no second copy of these values to drift out of sync with
-   the first. `color-scheme` comes with it, so form controls, scrollbars
-   and the caret follow. */
+   Dark is applied by `data-theme="dark"` on <html>, set from the stored
+   choice (default light). It is also the compact look: smaller type and
+   spacing, square-ish corners, no shadows, monospace numbers. */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg:        #0d0d0d;
-  --surface:   #1a1a19;
-  --surface-2: #212120;
-  --surface-3: #2a2a28;
-  --rail:      #141413;
+  --bg:        #0b0d14;
+  --surface:   #121521;
+  --surface-2: #191d2c;
+  --surface-3: #21263a;
+  --rail:      #0f1220;
 
-  --ink:       #ffffff;
-  --ink-2:     #c3c2b7;
-  --ink-muted: #898781;
+  --ink:       #e6e8f2;
+  --ink-2:     #b9bdd1;
+  --ink-muted: #8c91aa;
+  --ink-on-accent: #0b0d14;
 
-  --border:        rgba(255, 255, 255, .10);
-  --border-strong: rgba(255, 255, 255, .20);
-  --grid:          #2c2c2a;
-  --axis:          #383835;
+  --border:        #262b3f;
+  --border-strong: #353b55;
+  --grid:          #23283a;
+  --axis:          #3a4060;
 
-  --accent:       #3987e5;
-  --accent-hover: #5598e7;
-  --accent-soft:  #16283d;
-  --accent-ring:  rgba(57, 135, 229, .38);
+  --accent:       #818cf8;
+  --accent-hover: #a5b4fc;
+  --accent-soft:  #1f2240;
+  --accent-ring:  rgba(129, 140, 248, .40);
+  --accent-text:  #a5b4fc;
 
-  --series-1: #3987e5;
-  --series-2: #d95926;
-  --series-3: #199e70;
-  --series-4: #c98500;
+  --series-1: #818cf8;
+  --series-2: #f08a5d;
+  --series-3: #2dd4bf;
+  --series-4: #f5c451;
 
-  --good-soft:     #122a12;
-  --warning-soft:  #2e2410;
-  --critical-soft: #2f1616;
-  --good-ink:      #5fd35f;
-  --warning-ink:   #f0c256;
-  --critical-ink:  #f08a8a;
+  --good:      #4ade80;
+  --warning:   #f5c451;
+  --critical:  #f87171;
+  --good-soft:     #11291c;
+  --warning-soft:  #2a2311;
+  --critical-soft: #2c1517;
+  --good-ink:      #4ade80;
+  --warning-ink:   #f5c451;
+  --critical-ink:  #f87171;
 
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, .5);
-  --shadow-2: 0 1px 3px rgba(0, 0, 0, .55), 0 6px 16px -8px rgba(0, 0, 0, .7);
-  --shadow-pop: 0 8px 28px -10px rgba(0, 0, 0, .8);
+  --num: var(--mono);
+  --fs-display: 20px;
+  --fs-title:   15px;
+  --fs-body:    13.5px;
+  --fs-small:   12.5px;
+  --fs-micro:   11.5px;
+  --fs-rail:    13px;
+
+  --s1: 3px;  --s2: 6px;  --s3: 9px;  --s4: 12px;
+  --s5: 14px; --s6: 16px; --s7: 20px; --s8: 28px;
+  --row-pad: 6px;
+
+  --r-sm: 5px; --r-md: 6px; --r-lg: 8px;
+
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-pop: 0 12px 32px -12px rgba(0, 0, 0, .8);
 }
 
 * { box-sizing: border-box; }
@@ -162,78 +179,116 @@ table, .mono-note, .v, .mono { font-variant-numeric: tabular-nums; }
 /* ============================================================ app shell === */
 .page {
   min-height: 100vh;
-  display: grid;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr);
-  align-items: start;
+  display: flex;
+  flex-direction: column;
 }
 
-/* --- the step rail -------------------------------------------------- */
+/* --- the top bar: brand, phase stepper, theme switch; sub-tabs below --- */
 .rail {
   position: sticky;
   top: 0;
-  height: 100vh;
-  overflow-y: auto;
+  z-index: 20;
   background: var(--rail);
-  border-right: 1px solid var(--border);
-  padding: var(--s5) 0 var(--s7);
+  border-bottom: 1px solid var(--border);
+}
+.appbar-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  flex-wrap: wrap;
+  padding: 10px var(--s7);
+  border-bottom: 1px solid var(--border);
 }
 .rail-brand {
   display: flex;
   align-items: center;
-  gap: var(--s2);
-  padding: 0 var(--s4) var(--s5);
-  font-weight: 600;
-  font-size: 17px;
-  letter-spacing: -.01em;
-}
-.rail-brand .dot {
-  width: 9px; height: 9px; border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.rail-phase {
-  padding: var(--s4) var(--s4) var(--s1);
-  font: 600 var(--fs-micro)/1 var(--font);
-  letter-spacing: .07em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-.rail-step {
-  display: grid;
-  /* Wide enough for "18.5" and "32–33" without running into the label. */
-  grid-template-columns: 34px minmax(0, 1fr);
-  align-items: center;
-  gap: var(--s2);
-  width: 100%;
+  gap: 10px;
   border: 0;
   background: none;
-  text-align: left;
-  font: 400 var(--fs-rail)/1.35 var(--font);
-  color: var(--ink-2);
-  padding: 9px var(--s4);
-  cursor: pointer;
-  border-left: 2px solid transparent;
-}
-.rail-step:hover:not(:disabled) { background: var(--surface-2); color: var(--ink); }
-.rail-step:disabled { color: var(--ink-muted); cursor: default; opacity: .65; }
-.rail-step .n {
-  font: 500 13px/1 var(--mono);
-  color: var(--ink-muted);
-  text-align: right;
-}
-.rail-step.done .n { color: var(--good); }
-.rail-step.done .n::after { content: "✓"; }
-.rail-step.done .n span { display: none; }
-.rail-step.current {
-  background: var(--accent-soft);
-  border-left-color: var(--accent);
   color: var(--ink);
-  font-weight: 600;
+  font: 700 15px/1 var(--font);
+  letter-spacing: -.01em;
+  min-height: 40px;
+  padding: 0;
+  cursor: pointer;
 }
-.rail-step.current .n { color: var(--accent); }
+.brand-mark { width: 26px; height: 26px; flex: none; }
+.brand-mark rect { fill: var(--accent); }
+.brand-mark path { fill: none; stroke: var(--ink-on-accent); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.run-chip {
+  font-size: var(--fs-micro);
+  color: var(--ink-muted);
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phases {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink-muted);
+  font: 500 var(--fs-rail)/1 var(--font);
+  cursor: pointer;
+}
+.phase:hover:not(:disabled) { background: var(--surface-2); color: var(--ink); }
+.phase:disabled { cursor: default; opacity: .55; }
+.phase.done { color: var(--ink); }
+.phase.current { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+.phase-dot {
+  width: 20px; height: 20px;
+  border-radius: 999px;
+  display: grid; place-items: center;
+  font: 700 11px/1 var(--font);
+  background: var(--surface-2);
+  color: var(--ink-muted);
+}
+.phase.done .phase-dot { background: var(--good-soft); color: var(--good); }
+.phase.current .phase-dot { background: var(--accent); color: var(--ink-on-accent); }
+.appbar-end { display: flex; align-items: center; gap: var(--s2); }
+.subtabs {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+  padding: 0 var(--s7);
+}
+.subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  padding: 12px 14px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--ink-muted);
+  font: 500 var(--fs-small)/1 var(--font);
+  cursor: pointer;
+}
+.subtab .n { font: 500 11px/1 var(--mono); color: var(--ink-muted); }
+.subtab:hover:not(:disabled) { color: var(--ink); }
+.subtab:disabled { cursor: default; opacity: .5; }
+.subtab.current { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+.subtab.current .n { color: var(--accent-text); }
 
 /* --- main column ------------------------------------------------------ */
-.main { min-width: 0; padding: var(--s6) var(--s7) var(--s8); }
+.main { min-width: 0; width: 100%; max-width: 1360px; margin: 0 auto; padding: var(--s6) var(--s7) var(--s8); }
 /* The content pane fills whatever the window gives it, rather than being
    capped at a reading measure and leaving the rest of a wide monitor
    empty. Most screens here are tables -- a 14-column fit table, a
@@ -261,7 +316,7 @@ body:not(.at-home) .wizard {
   display: flex;
   flex-direction: column;
   /* .main's own padding: var(--s6) top + var(--s8) bottom */
-  min-height: calc(100vh - var(--s6) - var(--s8));
+  min-height: calc(100vh - var(--appbar-h, 106px) - var(--s6) - var(--s8));
 }
 body:not(.at-home) #screen {
   display: flex;
@@ -829,19 +884,11 @@ svg[data-chart] { display: block; width: 100%; height: auto; overflow: visible; 
 
 /* ========================================================== responsive === */
 @media (max-width: 1000px) {
-  .page { grid-template-columns: 1fr; }
-  .rail {
-    position: static; height: auto; border-right: 0;
-    border-bottom: 1px solid var(--border);
-    display: flex; gap: var(--s1); overflow-x: auto; padding: var(--s3);
-    scrollbar-width: thin;
-  }
-  .rail-brand, .rail-phase { display: none; }
-  .rail-step {
-    width: auto; flex: 0 0 auto; border-left: 0; border-bottom: 2px solid transparent;
-    border-radius: var(--r-sm); padding: 5px var(--s3); grid-template-columns: auto auto;
-  }
-  .rail-step.current { border-bottom-color: var(--accent); }
+  .appbar-row { padding: 8px var(--s4); }
+  .phases { order: 3; flex-basis: 100%; justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .phase { flex: none; }
+  .subtabs { padding: 0 var(--s4); flex-wrap: nowrap; overflow-x: auto; }
+  .subtab { flex: none; }
   .main { padding: var(--s4) var(--s4) var(--s7); }
 }
 @media (max-width: 640px) {
@@ -859,7 +906,7 @@ svg[data-chart] { display: block; width: 100%; height: auto; overflow: visible; 
    navigation. Every colour is a token, so dark mode comes for free. */
 body.at-home .rail { display: none; }
 body.at-home .page { grid-template-columns: minmax(0, 1fr); }
-body.at-home .main { padding: 0; }
+body.at-home .main { padding: 0; max-width: none; }
 .wizard.home-width { max-width: 1060px; padding: var(--s8) var(--s5) var(--s7); }
 
 .home-hero {
@@ -1023,7 +1070,7 @@ body.at-home .main { padding: 0; }
 
 /* The brand is a button now (it goes home); it must not look like one. */
 .rail-brand {
-  width: 100%;
+  width: auto;
   border: 0;
   background: none;
   color: inherit;
@@ -1293,11 +1340,7 @@ body.at-home .main {
 }
 .theme-toggle:hover { border-color: var(--border-strong); color: var(--ink); }
 .theme-toggle svg { width: 15px; height: 15px; }
-.rail-foot {
-  margin-top: var(--s6);
-  padding: var(--s4) var(--s5) 0;
-  border-top: 1px solid var(--border);
-}
+
 .home-brand-row {
   display: flex; align-items: center; justify-content: space-between; gap: var(--s4);
   margin-bottom: var(--s6);
@@ -1561,3 +1604,36 @@ tr.ens-off td { color: var(--ink-muted); }
 .plan-target-value { font: 600 16px/1.3 var(--mono); color: var(--ink); }
 .plan-order { font-weight: 600; color: var(--accent); }
 tr.ens-member-row td { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); padding-top: 6px; padding-bottom: 6px; }
+
+/* ========================================================= revamp polish ===
+   Component refinements shared by both looks, then the dense-only rules. */
+.pill { min-height: 38px; padding: 0 16px; border-radius: var(--r-sm); border-color: var(--border); font-weight: 600; }
+.pill.small { min-height: 30px; padding: 0 10px; }
+.pill.dark { box-shadow: 0 1px 2px rgba(79, 70, 229, .25); }
+.pill:focus-visible, .phase:focus-visible, .subtab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card { box-shadow: var(--shadow-1); }
+.eyebrow { color: var(--ink-muted); text-transform: none; letter-spacing: .01em; font-size: var(--fs-small); }
+thead th { text-transform: none; letter-spacing: 0; padding: var(--row-pad) var(--s3); }
+tbody td { padding: var(--row-pad) var(--s3); vertical-align: middle; }
+table td.num, .v, .stat-box .v, .mini-stat .v, .stat-mini .v { font-family: var(--num); }
+input[type="text"], input[type="number"], select, textarea { border-radius: var(--r-sm); border-color: var(--border-strong); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+.tag { border-radius: var(--r-pill); }
+.step.active { background: var(--accent); border-color: var(--accent); }
+
+/* --- data-dense pro (dark) ------------------------------------------- */
+:root[data-theme="dark"] .main { max-width: none; padding: var(--s5) var(--s6) var(--s8); }
+:root[data-theme="dark"] .appbar-row { padding: 6px var(--s6); gap: var(--s3); }
+:root[data-theme="dark"] .subtabs { padding: 0 var(--s6); }
+:root[data-theme="dark"] .subtab { padding: 9px 12px; }
+:root[data-theme="dark"] .phases { justify-content: flex-start; flex: 0 1 auto; background: var(--surface-2); border-radius: 6px; padding: 3px; gap: 2px; margin-right: auto; }
+:root[data-theme="dark"] .phase { border-radius: 4px; min-height: 30px; padding: 0 10px; }
+:root[data-theme="dark"] .phase-dot { width: 16px; height: 16px; border-radius: 3px; font-size: 10px; }
+:root[data-theme="dark"] .eyebrow { text-transform: uppercase; letter-spacing: .09em; font-size: 10.5px; }
+:root[data-theme="dark"] h3, :root[data-theme="dark"] .op-title { font-size: var(--fs-title); }
+:root[data-theme="dark"] tbody tr:nth-child(even) td { background: rgba(255, 255, 255, .022); }
+:root[data-theme="dark"] tbody td { font-size: 12.5px; }
+:root[data-theme="dark"] .pill { min-height: 30px; padding: 0 12px; border-radius: 5px; }
+:root[data-theme="dark"] .pill.small { min-height: 26px; }
+:root[data-theme="dark"] .tag, :root[data-theme="dark"] .status-badge { border-radius: 4px; font-family: var(--mono); }
+:root[data-theme="dark"] .banner, :root[data-theme="dark"] .callout-blue { border-left: 3px solid var(--accent); border-radius: 4px; }
