@@ -619,6 +619,83 @@ function resetAll() {
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+/* ------------------------------------------------------- page frame ---
+ * The building blocks every screen is assembled from, so all of them share
+ * one shape: a page header (where you are, what this screen decides, its
+ * own controls), an optional strip of headline numbers, a main column with
+ * an optional side panel, and a footer bar with Back and the forward
+ * action. The eyebrow is worked out here from the screen, not written by
+ * each screen, so it cannot disagree with the top bar.
+ */
+function screenEyebrow() {
+  const sc = state.screen;
+  const pst = typeof PREDICT_STEPS !== "undefined" && PREDICT_STEPS.find((x) => x.screen === sc);
+  if (pst) return `Predict · step ${pst.n} of ${PREDICT_STEPS.length}`;
+  if (sc === 50 || sc === 51) return "Train · projects";
+  const sib = ALL_STEPS.filter((x) => x.screen === sc);
+  if (!sib.length) return "";
+  const ph = PHASES[phaseOfScreen(sc)];
+  const n = sib.length > 1 ? `steps ${String(sib[0].n).split("–")[0]}–${String(sib[sib.length - 1].n).split("–").pop()}` : `step ${sib[0].n}`;
+  return `${ph ? ph.label : sib[0].phase} · ${n} of 35`;
+}
+
+/** Page header. `actions` and `meta` are trusted HTML; the rest is escaped. */
+function pageHead({ title, lede = "", actions = "", eyebrow = null, meta = "" }) {
+  const eb = eyebrow === null ? screenEyebrow() : eyebrow;
+  const tags = state.fileId && state.screen !== 0 && !PREDICT_STEPS.some((x) => x.screen === state.screen)
+    ? projectTag() : "";
+  return `<header class="page-head">
+    <div class="page-head-text">
+      ${eb ? `<div class="page-eyebrow">${esc(eb)}${tags ? ` <span class="page-tags">${tags}</span>` : ""}</div>` : ""}
+      <h1 class="page-title">${esc(title)}</h1>
+      ${lede ? `<p class="page-lede">${lede}</p>` : ""}
+      ${meta}
+    </div>
+    ${actions ? `<div class="page-actions">${actions}</div>` : ""}
+  </header>`;
+}
+
+/** Headline numbers: cards in light, one compact strip in dark. */
+function kpiStrip(items) {
+  const list = items.filter(Boolean);
+  if (!list.length) return "";
+  return `<div class="kpis">${list.map((k) => `
+    <div class="kpi${k.tone ? " " + k.tone : ""}">
+      <div class="kpi-label">${esc(k.label)}</div>
+      <div class="kpi-value">${k.html != null ? k.html : esc(k.value)}</div>
+      ${k.sub ? `<div class="kpi-sub">${k.sub}</div>` : ""}
+    </div>`).join("")}</div>`;
+}
+
+/** Main column with an optional side panel (stacks under it when narrow). */
+function withSide(main, side) {
+  if (!side) return `<div class="layout"><div class="layout-main">${main}</div></div>`;
+  return `<div class="layout"><div class="layout-main">${main}</div><aside class="layout-side">${side}</aside></div>`;
+}
+
+/** A titled panel. `head` is the title text; `extra` sits at its right. */
+function panel(head, body, { extra = "", flush = false, cls = "" } = {}) {
+  return `<section class="panel${flush ? " flush" : ""}${cls ? " " + cls : ""}">
+    ${head || extra ? `<div class="panel-head">${head ? `<h2 class="panel-title">${esc(head)}</h2>` : "<span></span>"}${extra ? `<div class="panel-extra">${extra}</div>` : ""}</div>` : ""}
+    <div class="panel-body">${body}</div>
+  </section>`;
+}
+
+/** The footer bar: Back on the left, the forward action on the right. */
+function pageFoot(back = "", forward = "", note = "") {
+  return `<div class="page-foot">
+    <div class="page-foot-left">${back}</div>
+    ${note ? `<div class="page-foot-note">${note}</div>` : ""}
+    <div class="page-foot-right">${forward}</div>
+  </div>`;
+}
+
+/** A checklist item for side panels: state is "done", "warn", "current" or "todo". */
+function checkItem(stateName, title, sub = "", mark = "") {
+  const m = mark || (stateName === "done" ? "✓" : stateName === "warn" ? "!" : stateName === "bad" ? "×" : "•");
+  return `<li class="ck ck-${stateName}"><span class="ck-dot">${esc(m)}</span><div><div class="ck-title">${title}</div>${sub ? `<div class="ck-sub">${sub}</div>` : ""}</div></li>`;
+}
+
 function fmtNum(n) {
   return typeof n === "number" ? n.toLocaleString() : n;
 }
@@ -1859,40 +1936,35 @@ function renderLayersScreen() {
   const on = layers.filter((l) => l.enabled);
   const cards = layers.map((l) => {
     const blocked = !!l.blocked_reason;
+    const status = blocked ? `<span class="pill small amber">${esc(l.blocked_reason)}</span>`
+      : l.enabled ? `<span class="status-badge eligible">On</span>` : `<span class="status-badge">Off</span>`;
     return `
-      <section class="layer-card${blocked ? " blocked" : ""}">
-        <div class="title-row" style="margin:0">
+      <section class="layer-card${blocked ? " blocked" : ""}${l.enabled ? " on" : ""}">
+        <div class="layer-card-head">
           <div>
-            <div class="mono-note">${esc(l.code)} · plugs in: ${esc(l.where)}</div>
-            <h3 style="margin:4px 0 0">${esc(l.name)}</h3>
+            <div class="layer-kicker">${esc(l.code)} · ${esc(l.where)}</div>
+            <h3 class="layer-name">${esc(l.name)}</h3>
           </div>
-          <button type="button" class="layer-switch${l.enabled ? " on" : ""}" role="switch"
+          <button type="button" class="sw" role="switch"
                   aria-checked="${l.enabled ? "true" : "false"}"
                   aria-label="${l.enabled ? "Turn off" : "Turn on"} ${esc(l.name)}"
                   data-action="layer-toggle" data-id="${esc(l.id)}"
-                  ${blocked || state.busy ? "disabled" : ""}><span></span></button>
+                  ${blocked || state.busy ? "disabled" : ""}></button>
         </div>
-        <p class="subtle" style="margin:10px 0 0">${esc(LAYER_BLURBS[l.id] || "")}</p>
-        ${blocked ? `<div class="layer-blocked">${esc(l.blocked_reason)}</div>` : ""}
+        <p class="layer-desc">${esc(LAYER_BLURBS[l.id] || "")}</p>
+        <div class="layer-status">${status}</div>
         ${l.id === "hierarchy" && !blocked ? renderLevelPicker(l) : ""}
       </section>`;
   }).join("");
   return `
-    <div class="card">
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">Optimisation layers</h2>
-          <div class="mono-note">${on.length} of ${layers.length} on${on.length ? " · " + on.map((l) => esc(l.name)).join(" · ") : " · everything off: the run is the same as without layers"}</div>
-        </div>
-      </div>
-      <p class="subtle" style="margin:0 0 16px">Each layer adds a candidate or a view that competes in steps 28–35 like any other model. The standard models always stay in the tables, so you can compare and choose. Changing a layer after fitting clears the fitting results, like changing the split.</p>
-      ${state.layersError ? `<div class="banner error" role="alert" style="margin-bottom:12px">${esc(state.layersError)}</div>` : ""}
-      <div class="layer-grid">${cards}</div>
-      <div class="foot-row">
-        <button class="pill ghost" data-action="goto-screen" data-screen="27">← Back</button>
-        <button class="pill dark" data-action="layers-continue" ${state.busy ? "disabled" : ""}>Continue to eligibility →</button>
-      </div>
-    </div>`;
+    ${pageHead({ title: "Optimisation layers",
+      lede: "Each layer is optional. It adds a candidate or a view that competes in steps 28–35 like any other model; the standard models always stay in the tables, so you can compare with and without before choosing.",
+      meta: `<div class="page-meta">${on.length} of ${layers.length} on${on.length ? " · " + on.map((l) => esc(l.name)).join(" · ") : " · everything off: the run is the same as without layers"}</div>` })}
+    ${state.layersError ? `<div class="banner error" role="alert" style="margin-bottom:12px">${esc(state.layersError)}</div>` : ""}
+    <div class="layer-grid">${cards}</div>
+    ${pageFoot(`<button class="pill ghost" data-action="goto-screen" data-screen="27">← Back</button>`,
+      `<button class="pill dark" data-action="layers-continue" ${state.busy ? "disabled" : ""}>Continue to eligibility →</button>`,
+      `${on.length} of ${layers.length} layers on · changing a layer after fitting clears the fitting results`)}`;
 }
 
 /** Layer L4's levels: which group-key columns sit above the series, top
@@ -2027,7 +2099,7 @@ async function loadHierarchyForward() {
 const LAYER_BLURBS = {
   hybrid: "Tree models also get a hybrid row: a trend line fitted on each fold's training rows, and the tree learns what the trend misses. The forecast adds the two, so it keeps following a trend instead of flattening out.",
   intervals: "Prediction bands built from each model's real validation errors at every horizon, reported as P10 / P50 / P90.",
-  ensemble: "Blends models with weights that are at least 0, add to 1 and are capped, picked automatically with a manual override.",
+  ensemble: "Blends the strongest models with weights that are at least 0 and add to 1 — the best of equal, inverse-error and optimised weights on validation. Members are picked automatically, with a manual override.",
   online: "After deployment, moves weight toward the models that were right recently each time new actuals arrive.",
   hierarchy: "Forecasts every level of the hierarchy your group keys form (e.g. Total → category → sku) and adjusts them so the levels add up exactly. Shown per level, including where it got worse.",
   decision: "Turns calibrated forecasts and your costs into order quantities.",
@@ -3132,15 +3204,16 @@ function render() {
 
   const stepInfo = stepForScreen(state.screen);
   let html = "";
+  let topbar = "";
   if (atHome) {
     // no topbar: the landing screen carries its own header
   } else if (state.screen === 50 || state.screen === 51) {
-    html += `<div class="topbar">
+    topbar += `<div class="topbar">
       <span class="eyebrow" style="margin:0">Train · ${state.screen === 50 ? "projects" : "project"}</span>
     </div>`;
   } else if (PREDICT_STEPS.some((st) => st.screen === state.screen)) {
     const st = PREDICT_STEPS.find((x) => x.screen === state.screen);
-    html += `<div class="topbar">
+    topbar += `<div class="topbar">
       <span class="eyebrow" style="margin:0">Predict · step ${st.n} of ${PREDICT_STEPS.length} · ${esc(st.label.toLowerCase())}</span>
       <span class="spacer"></span>
       ${state.predictUpload ? `<span class="tag">${esc(state.predictUpload.filename)}</span>` : ""}
@@ -3150,7 +3223,7 @@ function render() {
     const label = sibling.length > 1
       ? `Steps ${sibling[0].n}–${sibling[sibling.length - 1].n}`
       : `Step ${stepInfo.n}`;
-    html += `<div class="topbar">
+    topbar += `<div class="topbar">
       <span class="eyebrow" style="margin:0">${esc(stepInfo.phase)} · ${label}</span>
       <span class="spacer"></span>
       ${projectTag()}
@@ -3191,7 +3264,7 @@ function render() {
     const wiz = document.getElementById("wizard");
     wiz.classList.toggle("wide", false);   // the loader is a narrow card
     wiz.classList.toggle("home-width", false);
-    screenEl.innerHTML = html + renderSeriesSwitchLoader();
+    screenEl.innerHTML = topbar + html + renderSeriesSwitchLoader();
     bindEvents();
     return;
   }
@@ -3234,6 +3307,9 @@ function render() {
     case 42: html += renderPredictRun(); break;
     case 43: html += renderPlan(); break;
   }
+  // Screens built on pageHead() carry their own eyebrow; the rest keep the
+  // old one-line bar above them.
+  if (!html.includes('class="page-head"')) html = topbar + html;
   // The step 30-33 tables carry up to 13 columns; the wizard's usual
   // 560px column can't show them without horizontal scrolling, which
   // would hide the trailing controls off the right edge.
@@ -3288,22 +3364,25 @@ function renderScreen1() {
     </div>
   `;
 
+  const project = state.projectId
+    ? `<div class="note-box">Into project <b>${esc(state.runProjectName || "")}</b> — saved after every step, resumable from the project.</div>`
+    : `<div class="note-box warn">Not in a project: this run lives only in the server's memory and is lost when it stops.
+         <div style="margin-top:8px"><span class="pill small" data-action="goto-projects">Pick a project</span></div></div>`;
+  const side = panel("What you can upload", `
+      <ul class="checks">
+        ${checkItem("done", "csv · tsv · txt", "any delimiter and encoding — detected, then confirmed")}
+        ${checkItem("done", "xls · xlsx", "pick the sheet on the next screen")}
+        ${checkItem("done", "json · parquet", "records or columns")}
+        ${checkItem("todo", "Minimum", "one date column and one numeric target; group keys and regressors are optional")}
+      </ul>`) + project;
   return `
-    <div class="card">
-      <h1 class="dv">Drop your history file</h1>
-      ${state.projectId
-        ? `<div class="mono-note" style="margin-bottom:10px">into project <b>${esc(state.runProjectName || "")}</b> — saved after every step, resumable from the project</div>`
-        : `<div class="banner warn" style="margin-bottom:10px">Not in a project: this run lives only in the
-             server's memory and is lost when it stops.
-             <span class="pill small ghost" data-action="goto-projects" style="margin-left:8px">Pick a project</span></div>`}
-      ${body}
-      <div class="foot-row">
-        ${state.projectId && state.project
-          ? `<button class="pill ghost" data-action="project-open" data-id="${esc(state.projectId)}">← Project</button>`
-          : `<button class="pill ghost" data-action="go-home">← Start</button>`}
-        <button class="pill dark" data-action="next-1" ${state.fileId ? "" : "disabled"}>Next: parse →</button>
-      </div>
-    </div>
+    ${pageHead({ title: "Drop your history file", lede: "Upload the history you want to forecast. The format is read from the file's own bytes, not its name." })}
+    ${withSide(panel(state.fileId ? "File" : "", body), side)}
+    ${pageFoot(
+      state.projectId && state.project
+        ? `<button class="pill ghost" data-action="project-open" data-id="${esc(state.projectId)}">← Project</button>`
+        : `<button class="pill ghost" data-action="go-home">← Start</button>`,
+      `<button class="pill dark" data-action="next-1" ${state.fileId ? "" : "disabled"}>Next: parse →</button>`)}
   `;
 }
 
@@ -3407,19 +3486,13 @@ function renderScreen2() {
   const errorBlock = state.parseError ? `<div class="banner error"><div class="banner-title">Couldn't read this file</div>${esc(state.parseError)}</div>` : "";
 
   return `
-    <div class="card">
-      <div class="title-row">
-        <h2 class="dv">Parse settings</h2>
-        <span class="tag">auto-detected · edit any</span>
-      </div>
-      ${settingsBlock}
-      ${rawPreviewBlock}
-      ${errorBlock}
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-1">← Back</button>
-        <button class="pill dark" data-action="read-file" ${state.busy ? "disabled" : ""}>${state.busy ? "Reading…" : "Read file →"}</button>
-      </div>
-    </div>
+    ${pageHead({ title: "Parse settings", lede: "Detected from the file — change any of them and the preview follows.",
+                 actions: `<span class="tag">auto-detected · edit any</span>` })}
+    ${errorBlock}
+    ${panel("How to read it", settingsBlock || `<span class="sub">Nothing to set for this format.</span>`)}
+    ${rawPreviewBlock ? panel("", rawPreviewBlock, { cls: "panel-preview" }) : ""}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-1">← Back</button>`,
+      `<button class="pill dark" data-action="read-file" ${state.busy ? "disabled" : ""}>${state.busy ? "Reading…" : "Read file →"}</button>`)}
   `;
 }
 
@@ -3458,25 +3531,20 @@ function renderScreen3() {
   `
     : "";
 
+  const checks = `<ul class="checks">${g.checks.map((c) => checkItem(c.passed ? "done" : "bad", esc(c.label))).join("")}</ul>
+      <div class="sub" style="margin-top:12px">floor = max(10, 2 × ${g.seasonal_period}) = ${g.floor}</div>`;
   return `
-    <div class="card ${g.passed ? "" : "error-card"}">
-      <h2 class="dv">Size &amp; emptiness check</h2>
-      ${mControl}
-      <div class="stat3">
-        <div class="stat-box"><div class="k">ROWS</div><div class="v">${fmtNum(g.rows)}</div></div>
-        <div class="stat-box"><div class="k">COLUMNS</div><div class="v">${fmtNum(g.cols)}</div></div>
-        <div class="stat-box"><div class="k">FLOOR 2m</div><div class="v">${fmtNum(g.floor)}</div></div>
-      </div>
-      <div class="checklist">
-        <div class="items">${items}</div>
-        <div class="sub">floor = max(10, 2 × ${g.seasonal_period}) = ${g.floor}</div>
-      </div>
-      ${rejectBlock}
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-2">← Back</button>
-        <button class="pill dark" data-action="next-3" ${g.passed ? "" : "disabled"}>Next: roles →</button>
-      </div>
-    </div>
+    ${pageHead({ title: "Size & emptiness check", lede: "Enough rows to learn a full seasonal cycle twice, and nothing empty that would stop the run later." })}
+    ${rejectBlock}
+    ${kpiStrip([
+      { label: "Rows", value: fmtNum(g.rows) },
+      { label: "Columns", value: fmtNum(g.cols) },
+      { label: "Floor (2m)", value: fmtNum(g.floor), sub: "fewest rows a series needs" },
+      { label: "Checks", value: `${g.checks.filter((c) => c.passed).length} / ${g.checks.length}`, tone: g.passed ? "good" : "bad", sub: g.passed ? "all passed" : "fix before continuing" },
+    ])}
+    ${withSide(panel("Seasonal period", mControl), panel("Checks", checks))}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-2">← Back</button>`,
+      `<button class="pill dark" data-action="next-3" ${g.passed ? "" : "disabled"}>Next: roles →</button>`)}
   `;
 }
 
@@ -3525,22 +3593,23 @@ function renderScreen4() {
   }
   const belowFloor = s && s.below_floor > 0 ? `<span class="warn-note">${fmtNum(s.below_floor)} series shorter than the size-gate floor (${fmtNum(s.floor)} pts) — they'll be dropped or flagged downstream.</span>` : "";
 
+  const roleOf = (r) => colsWithRole(r);
+  const dateCols = roleOf("date"), targetCols = roleOf("target");
+  const side = panel("Ready to continue?", `<ul class="checks">
+      ${checkItem(dateCols.length ? "done" : "bad", "Date column", dateCols.length ? esc(dateCols.join(", ")) : "pick one column as the date")}
+      ${checkItem(targetCols.length ? "done" : "bad", "Target column", targetCols.length ? esc(targetCols.join(", ")) : "pick the number to forecast")}
+      ${checkItem("done", "Series", s ? (groupKeys.length ? `${fmtNum(s.n_series)} series by ${groupKeys.map(esc).join(" × ")}` : "1 series — no group keys") : "—")}
+      ${s && s.below_floor > 0 ? checkItem("warn", "Short series", `${fmtNum(s.below_floor)} below the ${fmtNum(s.floor)}-point floor`) : ""}
+    </ul>`) + (s ? `<div class="note-box">${summary}</div>` : "");
   return `
-    <div class="card">
-      <div class="title-row">
-        <h2 class="dv">Column roles</h2>
-        <span class="tag">${suggestedCount} of ${state.roles.columns.length} suggested</span>
-      </div>
-      <table class="roles">
-        <thead><tr><th>COLUMN</th><th>SAMPLE</th><th>ROLE</th></tr></thead>
+    ${pageHead({ title: "Tell us what each column is", lede: "Roles are guessed from names and values. Change any that look wrong — only the date and the target are required.",
+                 actions: `<span class="tag">${suggestedCount} of ${state.roles.columns.length} suggested</span>` })}
+    ${withSide(panel(`Columns · ${state.filename || ""}`, `<div class="tw"><table class="roles">
+        <thead><tr><th>Column</th><th>Sample</th><th>Role</th></tr></thead>
         <tbody>${rows}</tbody>
-      </table>
-      <div class="series-summary">${summary}${belowFloor}</div>
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-3">← Back</button>
-        <button class="pill dark" data-action="confirm" ${state.busy ? "disabled" : ""}>${state.busy ? "Confirming…" : "Confirm & continue →"}</button>
-      </div>
-    </div>
+      </table></div>${belowFloor ? `<div class="series-summary panel-pad">${belowFloor}</div>` : ""}`, { flush: true }), side)}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-3">← Back</button>`,
+      `<button class="pill dark" data-action="confirm" ${state.busy ? "disabled" : ""}>${state.busy ? "Confirming…" : "Confirm & continue →"}</button>`)}
   `;
 }
 
@@ -3564,6 +3633,8 @@ const PROVENANCE_LABELS = {
   ambiguous: "Ambiguous — keep NaN (default)",
 };
 function phaseBreadcrumb(activeId) {
+  return "";  // the top bar's phase stepper replaces this crumb
+  // eslint-disable-next-line no-unreachable
   const activeIdx = PHASE_STAGES.findIndex((s) => s.id === activeId);
   return `
     <div class="phase-crumb">
@@ -3641,89 +3712,75 @@ function renderScreen5(only) {
       ? `${r.outstanding} decision${r.outstanding === 1 ? "" : "s"} outstanding`
       : "all decisions resolved";
 
-  // Steps 6-9 were four cards stacked on one screen; each is its own
-  // screen now. The card markup is untouched -- only which one is
-  // returned. The prelude above still computes all four, because the
-  // footer counts decisions outstanding across the whole phase and the
-  // Apply button must stay disabled until every one of them is resolved,
+  // Steps 6-9 are one screen each. The prelude above still computes all
+  // four, because the footer counts decisions outstanding across the whole
+  // phase and Apply stays disabled until every one of them is resolved,
   // wherever you happen to be standing.
-  const CARDS = {
-    6: `
-      <div class="op-card ${needsYouEntries.length ? "warn" : ""}">
-        <div class="title-row">
-          <span class="op-title">6 · Dtypes${r.coercion.dropped_columns.length ? ` — ${r.coercion.dropped_columns.length} dropped` : ""}</span>
-          <span class="tag">${autoAppliedCount} of ${r.coercion.entries.length} auto</span>
-        </div>
-        <div class="dtype-table-wrap">
-          <table class="dtype-table">
-            <thead><tr><th>COLUMN</th><th>ROLE</th><th>DETECTED</th><th>KIND — edit if wrong</th></tr></thead>
+  const freqLine = freq.is_irregular
+    ? "Irregular spacing — asfreq skipped. This series routes to the irregular-frequency branch (Prophet) later."
+    : `asfreq → ${fmtNum(freq.missing_periods)} missing period${freq.missing_periods === 1 ? "" : "s"} now explicit NaN. Profile decides how to fill them.`;
+  const truncLine = trunc.applied
+    ? `Today is ${esc(trunc.today)} — the latest period is ${trunc.elapsed_pct}% elapsed and still accumulating. Last usable period: <b>${esc(trunc.last_usable_period)}</b>.`
+    : trunc.reason === "truncation turned off"
+      ? `Truncation off — today's ${trunc.elapsed_pct}%-elapsed final period is kept as-is, still accumulating.`
+      : trunc.last_usable_period
+        ? `Today is ${esc(trunc.today)} — the last period (${esc(trunc.last_usable_period)} onward) is already complete. Nothing to truncate.`
+        : esc(trunc.reason || "Nothing to truncate.");
+  const PAGES = {
+    6: {
+      lede: "Each confirmed column's kind, detected from its values. Change any that look wrong; a column that failed to convert needs a decision.",
+      kpis: [
+        { label: "Columns", value: fmtNum(r.coercion.entries.length) },
+        { label: "Converted automatically", value: `${autoAppliedCount} / ${r.coercion.entries.length}` },
+        { label: "Need a decision", value: fmtNum(needsYouEntries.length), tone: needsYouEntries.length ? "warn" : "good" },
+        { label: "Dropped", value: fmtNum(r.coercion.dropped_columns.length) },
+      ],
+      main: panel("Columns", `<div class="tw"><table class="dtype-table">
+            <thead><tr><th>Column</th><th>Role</th><th>Detected</th><th>Kind — edit if wrong</th></tr></thead>
             <tbody>${dtypeRows}</tbody>
-          </table>
-        </div>
-      </div>`,
-    7: `
-      <div class="op-card">
-        <div class="op-title">7 · Duplicates</div>
-        <div class="stat-pair">
-          <div class="stat-mini"><div class="k">IDENTICAL ROWS</div><div class="v">${fmtNum(dup.identical_dropped)} dropped</div><div class="mono-note">kept first</div></div>
-          <div class="stat-mini highlight"><div class="k">SAME DATE, DIFFERENT VALUES</div><div class="v">${dup.had_group_duplicates ? `${fmtNum(dup.rows_before_agg)} rows → ${fmtNum(dup.rows_after_agg)}` : "none found"}</div><div class="mono-note">transaction-level — aggregate, don't drop</div></div>
-        </div>
-        ${
-          dup.had_group_duplicates
-            ? `<div class="agg-table"><div class="agg-head"><span>COLUMN</span><span>AGGREGATE BY</span></div>${aggRows}</div>
-               <div class="mono-note">grouped by ${["date", ...dup.group_keys].join(" + ")}</div>`
-            : ""
-        }
-      </div>`,
-    8: `
-      <div class="op-card">
-        <div class="op-title">8 · Sort, index, frequency</div>
-        <div class="freq-row">
-          <span class="pill chip blue">${freq.is_irregular ? "irregular" : `${esc(freq.alias)} · ${esc(freq.label)}`}</span>
-          <span class="mono-note">mode of diff() · ${Math.round(freq.agreement * 100)}% of gaps agree</span>
-          <label class="pill ghost small" style="position:relative">
-            override ▾
-            <select data-action="freq-override" style="position:absolute;inset:0;opacity:0;cursor:pointer">
+          </table></div>`, { flush: true, extra: `<span class="tag">${autoAppliedCount} of ${r.coercion.entries.length} auto</span>` }),
+    },
+    7: {
+      lede: "Identical rows are dropped. Rows that share a date but differ are transactions — they are aggregated, not dropped.",
+      kpis: [
+        { label: "Identical rows dropped", value: fmtNum(dup.identical_dropped), sub: "kept the first" },
+        { label: "Same date, different values", value: dup.had_group_duplicates ? `${fmtNum(dup.rows_before_agg)} → ${fmtNum(dup.rows_after_agg)}` : "none", sub: dup.had_group_duplicates ? "rows, after aggregating" : "nothing to aggregate" },
+      ],
+      main: dup.had_group_duplicates
+        ? panel("Aggregate by", `<div class="agg-table"><div class="agg-head"><span>Column</span><span>Aggregate by</span></div>${aggRows}</div>
+            <div class="sub" style="margin-top:10px">grouped by ${["date", ...dup.group_keys].map(esc).join(" + ")}</div>`)
+        : panel("", `<div class="note-box">No rows share a date within a series — nothing to aggregate.</div>`),
+    },
+    8: {
+      lede: "Rows are sorted by date and put on a regular calendar. Missing periods become explicit gaps for Profile to decide on.",
+      actions: `<label class="pill ghost small" style="position:relative">
+            Override frequency ▾
+            <select data-action="freq-override" aria-label="Override frequency" style="position:absolute;inset:0;opacity:0;cursor:pointer">
               <option value="">auto</option>
               ${freqAliasOptions.map((a) => `<option value="${a}" ${a === state.cleanDecisions.freq_override ? "selected" : ""}>${a}</option>`).join("")}
             </select>
-          </label>
-        </div>
-        ${freq.recent_bars.length ? `<div class="freq-bars">${bars}</div>` : ""}
-        <div class="dv-line">
-          ${
-            freq.is_irregular
-              ? "Irregular spacing — asfreq skipped. This series routes to the irregular-frequency branch (Prophet) later."
-              : `asfreq → ${fmtNum(freq.missing_periods)} missing period${freq.missing_periods === 1 ? "" : "s"} now explicit NaN (dashed). Phase C decides how to fill them.`
-          }
-        </div>
-        ${
-          freq.oversized_groups_skipped
-            ? `<div class="mono-note">${fmtNum(freq.oversized_groups_skipped)} series skipped asfreq — their date range was too wide to be a real calendar span (likely a bad date value). Left sorted, gaps not filled.</div>`
-            : ""
-        }
-      </div>`,
-    9: `
-      <div class="op-card">
-        <div class="title-row">
-          <span class="op-title">9 · Incomplete final period</span>
-          <span class="toggle-row" data-action="toggle-truncate">
-            <span class="toggle-switch ${truncateOn ? "on" : ""}"><span class="knob"></span></span>truncate
-          </span>
-        </div>
-        <div class="dv-line">
-          ${
-            trunc.applied
-              ? `Today is ${esc(trunc.today)} — the latest period is ${trunc.elapsed_pct}% elapsed and still accumulating. Last usable period: <b>${esc(trunc.last_usable_period)}</b>.`
-              : trunc.reason === "truncation turned off"
-                ? `Truncation off — today's ${trunc.elapsed_pct}%-elapsed final period is kept as-is, still accumulating.`
-                : trunc.last_usable_period
-                  ? `Today is ${esc(trunc.today)} — the last period (${esc(trunc.last_usable_period)} onward) is already complete. Nothing to truncate.`
-                  : esc(trunc.reason || "Nothing to truncate.")
-          }
-        </div>
-        <div class="mono-note">${fmtNum(trunc.rows_before)} rows → ${fmtNum(trunc.rows_after)} · ${fmtNum(trunc.series_before)} series${trunc.series_before === trunc.series_after ? " unchanged" : ` → ${fmtNum(trunc.series_after)}`}</div>
-      </div>`
+          </label>`,
+      kpis: [
+        { label: "Detected frequency", value: freq.is_irregular ? "Irregular" : freq.label, sub: freq.is_irregular ? "no single gap size" : `${esc(freq.alias)} · ${Math.round(freq.agreement * 100)}% of gaps agree` },
+        { label: "Missing periods", value: freq.is_irregular ? "—" : fmtNum(freq.missing_periods), sub: "now explicit gaps", tone: freq.missing_periods ? "warn" : "" },
+        freq.oversized_groups_skipped ? { label: "Series skipped", value: fmtNum(freq.oversized_groups_skipped), tone: "warn", sub: "date range too wide" } : null,
+      ],
+      main: panel("Recent periods", `${freq.recent_bars.length ? `<div class="freq-bars">${bars}</div>` : ""}
+          <div class="dv-line" style="margin-top:12px">${freqLine}</div>
+          ${freq.oversized_groups_skipped ? `<div class="note-box warn" style="margin-top:12px">${fmtNum(freq.oversized_groups_skipped)} series skipped asfreq — their date range was too wide to be a real calendar span (likely a bad date value). Left sorted, gaps not filled.</div>` : ""}`,
+        { extra: `<span>mode of diff() · <span class="pill chip blue">${freq.is_irregular ? "irregular" : `${esc(freq.alias)} · ${esc(freq.label)}`}</span></span>` }),
+    },
+    9: {
+      lede: "A final period that has not finished yet looks like a sudden drop. Truncating it keeps the models from learning that drop.",
+      kpis: [
+        { label: "Rows", value: `${fmtNum(trunc.rows_before)} → ${fmtNum(trunc.rows_after)}` },
+        { label: "Series", value: trunc.series_before === trunc.series_after ? fmtNum(trunc.series_before) : `${fmtNum(trunc.series_before)} → ${fmtNum(trunc.series_after)}` },
+        trunc.elapsed_pct != null ? { label: "Final period elapsed", value: `${trunc.elapsed_pct}%` } : null,
+      ],
+      main: panel("Incomplete final period", `<div class="dv-line">${truncLine}</div>`,
+        { extra: `<span class="toggle-row" data-action="toggle-truncate" role="switch" aria-checked="${truncateOn}">
+            <span class="toggle-switch ${truncateOn ? "on" : ""}"><span class="knob"></span></span>Truncate</span>` }),
+    },
   };
 
   const order = [6, 7, 8, 9];
@@ -3731,29 +3788,23 @@ function renderScreen5(only) {
   const i = order.indexOf(n);
   const prevScreen = i > 0 ? CLEAN_SCREEN[order[i - 1]] : null;
   const nextStep = i < order.length - 1 ? order[i + 1] : null;
+  const pg = PAGES[n];
+  const side = panel("Cleaning steps", `<ul class="checks">
+      ${order.map((k, j) => checkItem(j < i ? "done" : j === i ? "current" : "todo", esc(CLEAN_TITLES[k]),
+        k === 6 && needsYouEntries.length ? `${needsYouEntries.length} need a decision` : "", j < i ? "✓" : String(k))).join("")}
+    </ul>`) + `<div class="note-box">Structural cleaning learns nothing from the data, so it runs on the whole file before any split.</div>`;
 
   return `
-    <div class="card">
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">${n} · ${esc(CLEAN_TITLES[n])}</h2>
-          <div class="mono-note">Structural cleaning learns nothing from the data, so it runs on the
-            whole file before any split.</div>
-        </div>
-      </div>
-      ${CARDS[n]}
-      <div class="foot-row">
-        <div style="display:flex;gap:10px;align-items:center">
-          ${prevScreen
-            ? `<button class="pill ghost" data-action="goto-step" data-screen="${prevScreen}">← Back</button>`
-            : `<button class="pill ghost" data-action="back-to-4">← Back</button>`}
-          <span class="subtle">${outstandingLine}</span>
-        </div>
-        ${nextStep
-          ? `<button class="pill dark" data-action="goto-step" data-screen="${CLEAN_SCREEN[nextStep]}">Next: ${esc(CLEAN_TITLES[nextStep].toLowerCase())} →</button>`
-          : `<button class="pill dark" data-action="apply-cleaning" ${r.outstanding > 0 || state.busy ? "disabled" : ""}>${state.busy ? "Applying…" : "Apply cleaning →"}</button>`}
-      </div>
-    </div>
+    ${pageHead({ title: CLEAN_TITLES[n], lede: pg.lede, actions: pg.actions || "" })}
+    ${kpiStrip(pg.kpis || [])}
+    ${withSide(pg.main, side)}
+    ${pageFoot(prevScreen
+        ? `<button class="pill ghost" data-action="goto-step" data-screen="${prevScreen}">← Back</button>`
+        : `<button class="pill ghost" data-action="back-to-4">← Back</button>`,
+      nextStep
+        ? `<button class="pill dark" data-action="goto-step" data-screen="${CLEAN_SCREEN[nextStep]}">Next: ${esc(CLEAN_TITLES[nextStep].toLowerCase())} →</button>`
+        : `<button class="pill dark" data-action="apply-cleaning" ${r.outstanding > 0 || state.busy ? "disabled" : ""}>${state.busy ? "Applying…" : "Apply cleaning →"}</button>`,
+      esc(outstandingLine))}
   `;
 }
 
@@ -4418,28 +4469,20 @@ function renderScreen7() {
   // send you somewhere the footer does not.
   const forward = `<button class="pill dark" data-action="next-missingness" ${state.busy ? "disabled" : ""}>${state.busy ? "Loading…" : "Next: missingness →"}</button>`;
 
+  const flagCount = t.outage_runs.length + t.outliers.length + (t.level_shift.detected ? 1 : 0) + (t.variance_change.detected ? 1 : 0);
   return `
-    <div class="card">
-      ${phaseBreadcrumb("C")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">10 · Column report</h2>
-          <div class="mono-note">${isPanel()
-            ? `${(state.seriesOptions || []).length} series · open one for its target plot and every column's profile`
-            : "read-only — profiling changes nothing"}</div>
-        </div>
-      </div>
-
-      ${isPanel() ? renderColumnReportTable(body, forward) : body()}
-
-      <div class="foot-row">
-        <div style="display:flex;gap:10px;align-items:center">
-          <button class="pill ghost" data-action="back-to-5">← Back</button>
-          <span class="subtle">read-only — profiling changes nothing</span>
-        </div>
-        ${forward}
-      </div>
-    </div>
+    ${pageHead({ title: "Column report",
+      lede: isPanel()
+        ? `${(state.seriesOptions || []).length} series — open one for its target plot and every column's profile. Nothing here changes your data.`
+        : "A read of every column after cleaning. Nothing here changes your data — it shows what Prepare has to deal with." })}
+    ${kpiStrip([
+      { label: "Series", value: fmtNum(t.available_series.length || 1) },
+      { label: "Periods", value: fmtNum(t.dates.length), sub: `${esc(t.dates[0] || "")} → ${esc(t.dates[t.dates.length - 1] || "")}` },
+      { label: "Columns", value: fmtNum(state.profileColumns.length) },
+      { label: "Flags", value: fmtNum(flagCount), tone: flagCount ? "warn" : "good", sub: flagCount ? "detected, not decided" : "nothing flagged" },
+    ])}
+    ${isPanel() ? renderColumnReportTable(body, forward) : body()}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-5">← Back</button>`, forward, "read-only — profiling changes nothing")}
   `;
 }
 
@@ -4575,23 +4618,17 @@ function renderScreen8() {
   const forward = `<button class="pill dark" data-action="record-continue" ${state.busy ? "disabled" : ""}>${state.busy ? "Recording…" : "Record & continue →"}</button>`;
 
   return `
-    <div class="card">
-      ${phaseBreadcrumb("C")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">11 · Missingness — scattered or clustered?</h2>
-          ${isPanel() ? `<div class="mono-note">${available.length} series · answers are recorded per series</div>` : ""}
-        </div>
-      </div>
-      ${isPanel() ? renderMissingnessTable(body, forward) : body()}
-      <div class="foot-row">
-        <div style="display:flex;gap:10px;align-items:center">
-          <button class="pill ghost" data-action="back-to-7">← Back</button>
-          <span class="subtle">${shown.length} finding${shown.length === 1 ? "" : "s"} · ${outstanding} need${outstanding === 1 ? "s" : ""} a decision</span>
-        </div>
-        ${forward}
-      </div>
-    </div>
+    ${pageHead({ title: "Missingness — scattered or clustered?",
+      lede: `Scattered gaps are safe to interpolate after the split; a long clustered run is an outage and needs a decision.${isPanel() ? ` Answers are recorded per series.` : ""}`,
+      actions: isPanel() ? "" : picker })}
+    ${kpiStrip([
+      { label: "Columns with gaps", value: fmtNum(shown.length) },
+      { label: "Need a decision", value: fmtNum(needDecision.length) },
+      { label: "Still open", value: fmtNum(outstanding), tone: outstanding ? "warn" : "good" },
+    ])}
+    ${isPanel() ? renderMissingnessTable(body, forward) : panel("Findings", body())}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-7">← Back</button>`, forward,
+      `${shown.length} finding${shown.length === 1 ? "" : "s"} · ${outstanding} need${outstanding === 1 ? "s" : ""} a decision`)}
   `;
 }
 
@@ -4679,26 +4716,28 @@ truncated         ${a.truncate.applied ? `yes — dropped through ${a.truncate.l
     ? `\nmissingness decisions (${state.profileRecorded.recorded})${decisionLines ? "\n" + decisionLines : " — none needed"}`
     : "";
 
+  const kv = (k, v) => `<div class="sum-row"><span class="sum-k">${esc(k)}</span><span class="sum-v">${v}</span></div>`;
   return `
-    <div class="card success-card">
-      ${phaseBreadcrumb("C")}
-      <h2 class="dv">Profiling recorded ✓</h2>
-      <div class="subtle">${esc(state.filename)} is cleaned, profiled, and ready for Phase D (train/test split).</div>
-      <div class="kv">date column       ${c.date_column}
-target column     ${c.target_column}
-group keys        ${c.group_keys.join(", ") || "(none)"}
-regressors         ${c.regressors.join(", ") || "(none)"}
-
-ingest series      ${summary}
-${cleanedSummary}${profileSummary}</div>
-      <div class="foot-row">
-        <div style="display:flex;gap:10px;align-items:center">
-          <button class="pill ghost" data-action="back-to-8">← Back</button>
-          <button class="pill ghost" data-action="start-over">Start over</button>
-        </div>
-        <button class="pill dark" data-action="next-split">Next: split →</button>
-      </div>
-    </div>
+    ${pageHead({ title: "Profiling recorded", eyebrow: "Profile · done",
+      lede: `${esc(state.filename)} is cleaned, profiled, and ready for the train/test split.` })}
+    ${kpiStrip([
+      { label: "Series", value: fmtNum(s.n_series || 1) },
+      { label: "Rows", value: fmtNum(a ? a.final_shape.rows : s.total_rows), sub: a ? "after cleaning" : "" },
+      a ? { label: "Frequency", value: a.frequency.is_irregular ? "irregular" : a.frequency.alias } : null,
+      state.profileRecorded ? { label: "Missingness decisions", value: fmtNum(state.profileRecorded.recorded) } : null,
+    ])}
+    ${withSide(panel("Columns", `
+        ${kv("Date column", esc(c.date_column))}
+        ${kv("Target column", esc(c.target_column))}
+        ${kv("Group keys", esc(c.group_keys.join(", ") || "(none)"))}
+        ${kv("Regressors", esc(c.regressors.join(", ") || "(none)"))}
+        ${kv("Series", esc(summary))}`),
+      a || state.profileRecorded ? panel("Cleaning & profiling", `
+        ${a ? kv("Truncated", a.truncate.applied ? `yes — dropped through ${esc(a.truncate.last_usable_period)}` : "no") : ""}
+        ${Object.entries(decisions).map(([col, d]) => kv(col, esc(PROFILE_DECISION_LABELS[d] || d))).join("") || (state.profileRecorded ? `<div class="sub">No missingness decisions were needed.</div>` : "")}`) : "")}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-8">← Back</button>
+        <button class="pill ghost" data-action="start-over">Start over</button>`,
+      `<button class="pill dark" data-action="next-split">Next: split →</button>`)}
   `;
 }
 
@@ -4921,25 +4960,23 @@ function renderScreen10() {
       }</div>`
     : "";
 
-  return `
-    <div class="card">
-      ${phaseBreadcrumb("D")}
-      <h2 class="dv">12 · Chronological split</h2>
+  const win = (lab) => (r ? r.windows.find((w) => w.label === lab) : null);
+  const settings = `
       <div class="grid3">
         <div class="field">
-          <label>HORIZON</label>
+          <label>Horizon</label>
           <div class="row" style="gap:8px;align-items:center">
             <div class="stepper">
-              <button data-action="split-horizon-dec" ${state.busy ? "disabled" : ""}>−</button>
+              <button data-action="split-horizon-dec" ${state.busy ? "disabled" : ""} aria-label="Shorter horizon">−</button>
               <span>${state.splitHorizonCount}</span>
-              <button data-action="split-horizon-inc" ${state.busy ? "disabled" : ""}>+</button>
+              <button data-action="split-horizon-inc" ${state.busy ? "disabled" : ""} aria-label="Longer horizon">+</button>
             </div>
             ${horizonUnitSelect(r)}
           </div>
           ${horizonConversionLine(r)}
         </div>
         <div class="field">
-          <label>SEASONAL m <span class="subtle">· detected</span></label>
+          <label>Seasonal m <span class="subtle">· detected</span></label>
           <input type="text" id="splitSeasonalPeriod" value="${state.seasonalPeriod}" />
           <div class="mono-note">${
             r && r.seasonal_period_detected
@@ -4949,23 +4986,8 @@ function renderScreen10() {
         </div>
         ${r ? `<div class="gate-box">gate n ≥ max(5h, 3m, ${r.min_eval_points})<br>= max(${5 * r.horizon}, ${3 * r.seasonal_period}, ${r.min_eval_points}) = ${r.gate_floor}</div>` : ""}
       </div>
-      ${windowSizeControls(r)}
-      ${splitErrorBanner(r)}
-
-      ${r ? `
-        ${renderSplitBar(r)}
-        <div class="dtype-table-wrap">
-          <table class="dtype-table profile-table">
-            <thead><tr><th>WINDOW</th><th>ROWS</th><th>START</th><th>END</th><th>% DATA</th></tr></thead>
-            <tbody>${windowRows}</tbody>
-          </table>
-        </div>
-        ${evalLine}
-        ${foldRows}
-        ${assertLine}
-        ${purpose}
-        ${noValTest}
-        ${cvNote}
+      ${windowSizeControls(r)}`;
+  const leakage = `
         <div class="banner error">
           <div class="banner-title">Leakage rule — in force from here</div>
           <div class="dv-line">Every learned statistic is fitted on train and applied forward: means, medians, modes, skew, MAD, outlier thresholds, Box-Cox λ and shift, scalers, encoders, model parameters.</div>
@@ -4974,14 +4996,34 @@ function renderScreen10() {
             <span class="disabled-pill">centred rolling stats</span>
             <span class="disabled-pill">forward-looking interpolation</span>
           </div>
-        </div>
-      ` : state.splitError ? "" : `<span class="spinner-line">computing the split…</span>`}
-
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-9">← Back</button>
-        <button class="pill dark" data-action="lock-split" ${state.busy || !r ? "disabled" : ""}>${state.busy ? "Locking…" : "Lock split →"}</button>
-      </div>
-    </div>
+        </div>`;
+  const main = r ? `
+      ${panel("Windows", `${renderSplitBar(r)}
+        <div class="tw" style="margin-top:12px"><table class="dtype-table profile-table">
+          <thead><tr><th>Window</th><th>Rows</th><th>Start</th><th>End</th><th>% data</th></tr></thead>
+          <tbody>${windowRows}</tbody>
+        </table></div>
+        ${evalLine}`)}
+      ${foldRows ? panel("Validation folds", foldRows) : ""}
+      ${noValTest}${cvNote}` : (state.splitError ? "" : panel("", `<span class="spinner-line">computing the split…</span>`));
+  const side = r ? `${panel("Checks", `<ul class="checks">
+        ${checkItem(r.assertion_holds ? "done" : "bad", "Train ends before test starts", "no shuffling · test touched once")}
+        ${checkItem(r.below_gate_count ? "warn" : "done", "Series above the gate", r.below_gate_count ? `${fmtNum(r.below_gate_count)} of ${fmtNum(r.n_series)} fall below` : `all ${fmtNum(r.n_series)} series`)}
+        ${checkItem(r.has_validation_test ? "done" : "warn", "Test window", r.has_validation_test ? "carved" : "none — every row stays in train")}
+      </ul>${purpose}`)}${leakage}` : "";
+  return `
+    ${pageHead({ title: "Chronological split", lede: "Train comes first, test last, never shuffled. Validation folds are cut inside train by rolling the origin forward." })}
+    ${splitErrorBanner(r)}
+    ${r ? kpiStrip([
+      { label: "Horizon", value: `${r.horizon}`, sub: "periods ahead" },
+      { label: "Train", value: win("train") ? fmtNum(win("train").rows) : "—", sub: win("train") ? `${win("train").pct}% of rows` : "" },
+      { label: "Test", value: win("test") ? fmtNum(win("test").rows) : "—", sub: win("test") ? `${win("test").pct}% of rows` : "" },
+      { label: "Folds", value: r.fold_plan ? `${r.fold_plan.length} × ${r.eval_size}` : "—", sub: "rolling origin" },
+    ]) : ""}
+    ${panel("Settings", settings)}
+    ${withSide(main, side)}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-9">← Back</button>`,
+      `<button class="pill dark" data-action="lock-split" ${state.busy || !r ? "disabled" : ""}>${state.busy ? "Locking…" : "Lock split →"}</button>`)}
   `;
 }
 
@@ -5492,24 +5534,7 @@ function renderScreen11() {
 
   const outstanding = byDecision.ambiguous.length;
 
-  return `
-    <div class="card">
-      ${phaseBreadcrumb("E")}
-      <div class="title-row">
-        <h2 class="dv" style="margin:0">13 · What does a missing target mean?</h2>
-        <span class="mono-note">provenance · no leakage risk</span>
-      </div>
-      <div class="subtle">From the step 8b classification. asfreq() creating a timestamp does not imply zero — the source semantics decide.</div>
-
-      ${withMissing.length ? `
-        <div style="display:flex;flex-direction:column;gap:8px">
-          ${categoryCard("structural_zero", "fill 0", "Structural zero — periods exist in the source with no demand", (s) => `e.g. ${s.key || "series"}, zero_pct ${s.zero_pct_if_zero}%`)}
-          ${categoryCard("recording_outage", "keep NaN", "Recording outage — the system was down, demand unknown", (s) => `e.g. ${s.key || "series"}`)}
-          ${categoryCard("ambiguous", "ambiguous", "Provenance unknown — default NaN, both assumptions evaluated in step 14", (s) => `needs your confirmation`)}
-        </div>
-
-        ${renderProvenanceTable(withMissing)}
-
+  const example = `
         <div class="banner error">
           <div class="banner-title">Why this comes first — spare part, demand on 10 of 365 days</div>
           <div class="grid3" style="grid-template-columns:1fr 1fr">
@@ -5527,17 +5552,28 @@ function renderScreen11() {
             </div>
           </div>
           <div class="dv-line" style="margin-top:8px">Same file, opposite answer. The wrong path fits without error and returns plausible numbers.</div>
-        </div>
-      ` : `<div class="subtle">No missing target values in any series — nothing to classify.</div>`}
-
-      <div class="foot-row">
-        <div style="display:flex;gap:10px;align-items:center">
-          <button class="pill ghost" data-action="back-to-10">← Back</button>
-          <span class="subtle">${outstanding} series awaiting confirmation</span>
-        </div>
-        <button class="pill dark" data-action="apply-provenance" ${state.busy ? "disabled" : ""}>${state.busy ? "Applying…" : "Apply semantics →"}</button>
-      </div>
-    </div>
+        </div>`;
+  const main = withMissing.length ? `
+      ${panel("How missing values are read", `<div style="display:flex;flex-direction:column;gap:8px">
+          ${categoryCard("structural_zero", "fill 0", "Structural zero — periods exist in the source with no demand", (s) => `e.g. ${s.key || "series"}, zero_pct ${s.zero_pct_if_zero}%`)}
+          ${categoryCard("recording_outage", "keep NaN", "Recording outage — the system was down, demand unknown", (s) => `e.g. ${s.key || "series"}`)}
+          ${categoryCard("ambiguous", "ambiguous", "Provenance unknown — default NaN, both assumptions evaluated in step 14", (s) => `needs your confirmation`)}
+        </div>`)}
+      ${renderProvenanceTable(withMissing)}` : panel("", `<div class="note-box">No missing target values in any series — nothing to classify.</div>`);
+  return `
+    ${pageHead({ title: "What does a missing target mean?",
+      lede: "A date the calendar added is not automatically a zero. Whether a gap is a real zero or an outage is decided by where the data came from.",
+      actions: `<span class="tag">provenance · no leakage risk</span>` })}
+    ${kpiStrip([
+      { label: "Series with gaps", value: fmtNum(withMissing.length) },
+      { label: "Structural zero", value: fmtNum(byDecision.structural_zero.length) },
+      { label: "Recording outage", value: fmtNum(byDecision.recording_outage.length) },
+      { label: "Awaiting you", value: fmtNum(outstanding), tone: outstanding ? "warn" : "good" },
+    ])}
+    ${withSide(main, withMissing.length ? example : "")}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-10">← Back</button>`,
+      `<button class="pill dark" data-action="apply-provenance" ${state.busy ? "disabled" : ""}>${state.busy ? "Applying…" : "Apply semantics →"}</button>`,
+      `${outstanding} series awaiting confirmation`)}
   `;
 }
 
@@ -5902,30 +5938,32 @@ function renderPrepareStep(screen) {
     ? `<button class="pill dark" data-action="goto-step" data-screen="${next}">Next: ${esc(PREPARE_STEPS[i + 1].title.toLowerCase())} →</button>`
     : `<button class="pill dark" data-action="finish-phase-e" ${state.busy ? "disabled" : ""}>${state.busy ? "Finishing…" : "To routing →"}</button>`;
 
+  const LEDES = {
+    14: "How often demand happens and how much it varies when it does. It decides which model families fit this series.",
+    15: "Gaps left in the target after provenance. Interpolation is fitted on train only and applied forward.",
+    16: "Points far from the seasonal pattern. Decide what the models should see — the original values are kept either way.",
+    17: "Whether the spread grows with the level. A transform can steady it; it is fitted on train and undone on the forecast.",
+    18: "How strong the repeating pattern is at the seasonal period, measured on train.",
+  };
+  const pos = PREPARE_STEPS.findIndex((x) => x.screen === screen);
+  const side = panel("Decisions in Prepare", `<ul class="checks">
+      ${checkItem("done", "Split", "locked", "✓")}
+      ${checkItem("done", "Gap provenance", "applied", "✓")}
+      ${PREPARE_STEPS.map((x, j) => checkItem(j < pos ? "done" : j === pos ? "current" : "todo", esc(x.title), "", j < pos ? "✓" : String(x.n))).join("")}
+      ${checkItem("todo", "Layers", "optional add-ons · step 18.5", "L")}
+    </ul>`) + `<div class="note-box">Prepare reports and records. It never routes — step 20's eligibility gate owns the label → model map.</div>`;
+  const body = isPanel()
+    ? renderPrepareTable(step, combinedCallout, forward)
+    : panel("", prepareStepBody(step, combinedCallout));
   return `
-    <div class="card">
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">${step.n} · ${esc(step.title)}</h2>
-          <div class="mono-note">${isPanel()
-            ? `${total} series · ${needCount} decision${needCount === 1 ? "" : "s"} outstanding across Phase E`
-            : `${esc(current.label)} · series ${idx >= 0 ? idx + 1 : 1} of ${total || 1}
-               · ${needCount} decision${needCount === 1 ? "" : "s"} outstanding across Phase E`}</div>
-        </div>
-      </div>
-
-      ${isPanel()
-        ? renderPrepareTable(step, combinedCallout, forward)
-        : prepareStepBody(step, combinedCallout)}
-
-      <div class="foot-row">
-        <div style="display:flex;gap:10px;align-items:center">
-          <button class="pill ghost" data-action="goto-screen" data-screen="${prev}">← Back</button>
-          <span class="subtle">Phase E reports. It never routes — step 20's eligibility gate owns the label → model map.</span>
-        </div>
-        ${forward}
-      </div>
-    </div>
+    ${pageHead({ title: step.title, lede: LEDES[step.n] || "",
+      actions: isPanel() ? "" : renderSeriesPicker(),
+      meta: `<div class="page-meta">${isPanel()
+        ? `${total} series · ${needCount} decision${needCount === 1 ? "" : "s"} outstanding across Prepare`
+        : `${esc(current.label)} · series ${idx >= 0 ? idx + 1 : 1} of ${total || 1} · ${needCount} decision${needCount === 1 ? "" : "s"} outstanding`}</div>` })}
+    ${withSide(body, side)}
+    ${pageFoot(`<button class="pill ghost" data-action="goto-screen" data-screen="${prev}">← Back</button>`, forward,
+      `${needCount} decision${needCount === 1 ? "" : "s"} outstanding`)}
   `;
 }
 
@@ -6177,32 +6215,14 @@ function renderScreen13() {
   const forward = `<button class="pill dark" data-action="continue-eligibility" ${state.busy || shape === "none" ? "disabled" : ""}>${forwardLabel}</button>`;
 
   return `
-    <div class="card">
-      ${phaseBreadcrumb("E2")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">${isPanel() ? "19–21 · Which models are allowed to compete" : `Eligibility · ${esc(current.label)}`}</h2>
-          <div class="mono-note">${isPanel()
+    ${pageHead({ title: isPanel() ? "Which models are allowed to compete" : `Eligibility · ${current.label}`,
+      lede: "The gate decides what is allowed to compete, not who wins. It stays permissive and lets rolling-origin validation discriminate.",
+      meta: `<div class="page-meta">${isPanel()
             ? `${(state.seriesOptions || []).length} series · one gate each · open a series to pick its models`
-            : `n ${fmtNum(p.n)} · m ${p.m} · h ${p.h} · ${esc(p.intermittency_label || "n/a")}`}</div>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center">${forward}</div>
-      </div>
-
-      <div class="callout-blue">
-        The gate decides what is allowed to compete, not who wins. Keep it permissive and let rolling-origin validation discriminate — nothing here is a prediction of who wins.
-      </div>
-
-      ${isPanel() ? renderEligibilityTable(body, forward) : body()}
-
-      <div class="foot-row">
-        <div style="display:flex;gap:10px;align-items:center">
-          <button class="pill ghost" data-action="back-to-12">← Back</button>
-          <span class="subtle">${esc(el.branch_summary)}</span>
-        </div>
-        ${forward}
-      </div>
-    </div>
+            : `n ${fmtNum(p.n)} · m ${p.m} · h ${p.h} · ${esc(p.intermittency_label || "n/a")}`}</div>`,
+      actions: isPanel() ? "" : renderSeriesPicker() })}
+    ${isPanel() ? renderEligibilityTable(body, forward) : panel("", body())}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-12">← Back</button>`, forward, esc(el.branch_summary))}
   `;
 }
 
@@ -6224,9 +6244,8 @@ folds validated    ${fit.n_folds} rolling-origin
 best by MASE       ${best ? `${esc(best.model)} · ${esc(best.variant)} (${best.mase})` : "none beat the benchmark"}`;
   }
   return `
-    <div class="card success-card">
-      ${phaseBreadcrumb(stage)}
-      <h2 class="dv">Phase D/E/E2${ranPhaseF ? "/F" : ""}${fit ? "/G" : ""} complete ✓</h2>
+    ${pageHead({ title: "Run summary", lede: `Split, Prepare, eligibility${ranPhaseF ? ", features" : ""}${fit ? " and validation" : ""} are complete.` })}
+    <div class="panel">
       <div class="subtle">${esc(state.filename)} has a locked chronological split, resolved target provenance, diagnosed intermittency/missingness/outliers/variance/seasonality, a model-eligibility decision, and base-validated forecasts for every shortlisted model — all fitted on train only.</div>
       <div class="kv">horizon           ${state.splitResult.horizon} periods
 seasonal period   ${state.splitResult.seasonal_period}
@@ -6238,12 +6257,9 @@ carried forward   ${el.selected.length} selected — ${el.branch_summary}` : ""}
 features (${esc(ft.family)}) ${ft.generated_count} generated → ${ft.kept_count} kept
 usable train rows ${ft.usable_training_rows} (${ft.dropped_head_rows} head rows dropped)` : ft && ft.skipped ? `
 Phase F            skipped — classical-only eligible set` : ""}${fitLine}</div>
-      <div class="banner">Steps 31-35 (tuning, the promotion gate, download selection, and export) aren't built yet — this is as far as the pipeline goes today.</div>
-      <div class="foot-row">
-        <button class="pill ghost" data-action="${backAction}">← Back</button>
-        <button class="pill ghost" data-action="start-over">Start over</button>
-      </div>
     </div>
+    ${pageFoot(`<button class="pill ghost" data-action="${backAction}">← Back</button>`,
+      `<button class="pill ghost" data-action="start-over">Start over</button>`)}
   `;
 }
 
@@ -6489,20 +6505,16 @@ function renderScreen15() {
 
   if (ft.skipped) {
     return `
-      <div class="card">
-        ${phaseBreadcrumb("F")}
-        <h2 class="dv" style="margin:0">${isPanel() ? "22–27 · Candidate features" : `Features · ${esc(current.label)}`}</h2>
-        ${isPanel()
-          ? renderFeaturesTable(() => `
-              <div class="banner">Phase F is ML-branch only, and this series' eligible set is classical-only — skipped entirely, nothing generated.</div>
-              ${renderKnownAheadToggles(ft)}`)
-          : `<div class="banner">Phase F is ML-branch only, and this series' eligible set is classical-only — skipped entirely, nothing generated.</div>
-             ${renderKnownAheadToggles(ft)}`}
-        <div class="foot-row">
-          <button class="pill ghost" data-action="back-to-13">← Back</button>
-          <button class="pill dark" data-action="features-continue">Continue →</button>
-        </div>
-      </div>`;
+      ${pageHead({ title: isPanel() ? "Candidate features" : `Features · ${current.label}`,
+        lede: "Features are built only for machine-learning models; this series' eligible set is classical-only." })}
+      ${isPanel()
+        ? renderFeaturesTable(() => `
+            <div class="banner">Phase F is ML-branch only, and this series' eligible set is classical-only — skipped entirely, nothing generated.</div>
+            ${renderKnownAheadToggles(ft)}`)
+        : panel("", `<div class="banner">Phase F is ML-branch only, and this series' eligible set is classical-only — skipped entirely, nothing generated.</div>
+           ${renderKnownAheadToggles(ft)}`)}
+      ${pageFoot(`<button class="pill ghost" data-action="back-to-13">← Back</button>`,
+        `<button class="pill dark" data-action="features-continue">Continue →</button>`)}`;
   }
 
   const body = () => featuresBody(ft);
@@ -6512,12 +6524,9 @@ function renderScreen15() {
   const forward = `<button class="pill dark" data-action="features-continue" ${state.busy ? "disabled" : ""}>${state.busy ? "…" : "Fit & validate →"}</button>`;
 
   return `
-    <div class="card">
-      ${phaseBreadcrumb("F")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">${isPanel() ? "22–27 · Candidate features" : `Features · ${esc(current.label)} · ${esc(ft.family)}`}</h2>
-          <div class="mono-note">${isPanel()
+    ${pageHead({ title: isPanel() ? "Candidate features" : `Features · ${current.label} · ${ft.family}`,
+      lede: "Lags, rolling statistics and calendar terms are generated, profiled, cleaned and pruned on each fold's own training rows.",
+      meta: `<div class="page-meta">${isPanel()
             ? (() => {
                 // Count what is actually being prepared, not what is in the
                 // file. The old line said "6 series" over a table where five
@@ -6528,23 +6537,14 @@ function renderScreen15() {
                 return `${n}${n < total ? ` of ${total}` : ""} series · the settings below apply to all of `
                   + `them; each series gets its own fitted numbers`;
               })()
-            : `${ft.generated_count} generated → ${ft.kept_count} kept · fold = existing train/validation split`}</div>
-        </div>
-        <button class="pill dark" data-action="features-continue" ${state.busy ? "disabled" : ""}>${state.busy ? "…" : "To summary →"}</button>
-      </div>
-
-      ${isPanel() ? `
-        <h3 class="dv" style="margin:14px 0 0">Series features · ${(state.featuresSummary || []).filter((r) => !r.not_running).length}</h3>
-        <div class="mono-note">One feature set per series, fitted on that series' own training rows.
-          <b>open</b> shows what was generated, pruned and kept for it.</div>
-        ${renderFeaturesTable(body, forward)}
-        ${renderPooledFeaturesTable()}` : body()}
-
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-13">← Back</button>
-        ${forward}
-      </div>
-    </div>
+            : `${ft.generated_count} generated → ${ft.kept_count} kept · fold = existing train/validation split`}</div>`,
+      actions: isPanel() ? "" : renderSeriesPicker() })}
+    ${isPanel() ? `
+      ${panel(`Series features · ${(state.featuresSummary || []).filter((r) => !r.not_running).length}`,
+        `<div class="sub">One feature set per series, fitted on that series' own training rows. <b>open</b> shows what was generated, pruned and kept for it.</div>`)}
+      ${renderFeaturesTable(body, forward)}
+      ${renderPooledFeaturesTable()}` : panel("", body())}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-13">← Back</button>`, forward)}
   `;
 }
 
@@ -7081,25 +7081,24 @@ function renderFitAllControl() {
   if (pooled.length) {
     bits.push(`${pooled.length} pooled model${pooled.length === 1 ? "" : "s"} across the whole panel`);
   }
+  const trainBtn = `<button class="pill dark" data-action="fit-all-start" ${state.busy || (!n && !pooled.length) ? "disabled" : ""}>${
+          !n && !pooled.length ? "Nothing selected" : "Train models →"}</button>`;
   return `
-    <div class="card">
-      ${phaseBreadcrumb("G")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">Train models</h2>
-          <div class="mono-note">${esc(bits.join(" · "))}</div>
-        </div>
-        <button class="pill dark" data-action="fit-all-start" ${state.busy || (!n && !pooled.length) ? "disabled" : ""}>${
-          !n && !pooled.length ? "Nothing selected" : "Train models →"}</button>
-      </div>
+    ${kpiStrip([
+      { label: "Series in the run", value: runShape() === "pooled" ? "0" : `${n} / ${total}` },
+      { label: "Local models", value: fmtNum(perSeries), sub: "across those series" },
+      { label: "Pooled models", value: fmtNum(pooled.length), sub: "one across the panel" },
+    ])}
+    <div class="panel">
+      <div class="panel-head"><h2 class="panel-title">Ready to train</h2><div class="panel-extra">${esc(bits.join(" · "))}</div></div>
       <div class="callout-blue">${!n && !pooled.length
         ? `Nothing is ticked — no series on the gate and no pooled booster — so there is nothing to
            train. Go back to 19-21 to put something in the run.`
         : `Everything this run needs was decided already: the series on the gate at 19-21, the models
            with them. Results are kept per series, so the table that appears afterwards can compare
            them without refitting.`}</div>
-      <div class="foot-row"><button class="pill ghost" data-action="back-to-13">← Back</button></div>
-    </div>`;
+    </div>
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-13">← Back</button>`, trainBtn)}`;
 }
 
 
@@ -8012,70 +8011,81 @@ function fitSeriesBody() {
   const nScorable = localRows(fit.rows).filter((r) => !r.failed && !r.is_benchmark).length;
   const nCarried = state.fitCarry ? state.fitCarry.size : 0;
 
-  return `
-    <div class="card">
-      ${phaseBreadcrumb("G")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">Fit & validate · ${esc(current.label)}</h2>
-          <div class="mono-note">${fit.n_folds} rolling-origin folds · strategy ${esc(fit.forecast_strategy)} · h ${fit.horizon} · m ${fit.seasonal_period} · sorted by MASE</div>
-        </div>
-      </div>
-
-      <div class="callout-blue">28-29 · Fits every model you selected on the eligibility screen, inside every fold. Seasonal naive is always present as the benchmark, never as a candidate — MASE is defined against it.</div>
-
-      ${(fit.warnings || []).length ? `
+  const rowsAll = localRows(fit.rows);
+  const scored = rowsAll.filter((r) => !r.failed && !r.is_benchmark && r.mase != null);
+  const best = scored.slice().sort((a, b) => a.mase - b.mase)[0];
+  const isLayerRow = (r) => r.model === "Ensemble" || /hybrid/i.test(r.variant || "");
+  const bestStd = scored.filter((r) => !isLayerRow(r)).sort((a, b) => a.mase - b.mase)[0];
+  const beat = scored.filter((r) => r.mase < 1).length;
+  const sub = `${fit.n_folds} rolling-origin folds · strategy ${esc(fit.forecast_strategy)} · h ${fit.horizon} · m ${fit.seasonal_period} · sorted by MASE`;
+  const warnings = `${(fit.warnings || []).length ? `
       <div class="banner warn">${fit.warnings.map((w) => `<div>${esc(w)}</div>`).join("")}</div>` : ""}
-
       ${flaggedRows.length ? `
       <div class="banner warn">Caveats flagged, not left for you to spot:<br>
         ${flaggedRows.map((r) => `<span class="pill small">${esc(r.model)} · ${r.caveats.join(", ")}</span>`).join(" ")}
-      </div>` : ""}
-
-      <div class="elig-table-wrap" style="margin-top:10px">
+      </div>` : ""}`;
+  const table = `<div class="elig-table-wrap tw">
         <table class="elig-table fit-table">
           <thead><tr>
-            <th title="Spend a hyperparameter search on this model. Implies SELECT.">TUNE</th>
-            <th title="Score this model on the validation folds and the held-out test window. Unticked rows are not fitted again and do not appear at step 32.">SELECT</th>
-            <th>MODEL · VARIANT</th><th title="Scaled against the benchmark: 1.00 IS the benchmark, below 1 beats it, above 1 loses to it.">MASE</th><th>MAE</th><th>RMSE</th><th>MAPE%</th>
-            <th>sMAPE%</th><th>SKILL</th><th>BIAS%</th><th>COV95</th><th title="How many folds this model beat the benchmark in. A win count, not the number of folds it was scored on.">FOLD<br>WINS</th><th>CAVEATS</th><th>RESULT</th>
+            <th title="Spend a hyperparameter search on this model. Implies SELECT.">Tune</th>
+            <th title="Score this model on the validation folds and the held-out test window. Unticked rows are not fitted again and do not appear at step 32.">Select</th>
+            <th>Model · variant</th><th title="Scaled against the benchmark: 1.00 IS the benchmark, below 1 beats it, above 1 loses to it.">MASE</th><th>MAE</th><th>RMSE</th><th>MAPE%</th>
+            <th>sMAPE%</th><th>Skill</th><th>Bias%</th><th>Cov95</th><th title="How many folds this model beat the benchmark in. A win count, not the number of folds it was scored on.">Fold wins</th><th>Caveats</th><th>Result</th>
           </tr></thead>
-          <tbody>${localRows(fit.rows).map((r) => renderFitRow(r, fit.folds || [])).join("")}</tbody>
+          <tbody>${rowsAll.map((r) => renderFitRow(r, fit.folds || [])).join("")}</tbody>
         </table>
-      </div>
-      ${renderEnsemblePanel(fit)}
-
-      <div class="step-grid" style="margin-top:12px">
-        <div class="step-card">
-          <div class="step-num">METRIC ROLES</div>
-          ${METRIC_ROLES.map((m) => `<div class="mono-note"><b>${esc(m.name)}</b> — ${esc(m.role)}</div>`).join("")}
-        </div>
-        <div class="step-card">
-          <div class="step-num">MAPE / R² — REPORT, DON'T RANK</div>
-          <div class="mono-note">MAPE is undefined at y=0 and explodes near it; asymmetric, so optimising it biases forecasts low. Dropped entirely on intermittent/lumpy series.</div>
-          <div class="mono-note">R² (skill vs. benchmark) can be negative — that's informative, not an error. Never a ranking metric.</div>
-          ${localRows(fit.rows).some((r) => r.low_evidence) ? `
-          <div class="mono-note" style="margin-top:6px">SKILL and COV95 read <b>suppressed</b> here: each fold scores
-            ${Math.min(...localRows(fit.rows).filter((r) => r.low_evidence).map((r) => r.points_per_fold))} points, under the
-            ${fit.low_evidence_points}-point threshold. Coverage is a proportion, so on that many points it can only
-            take a handful of values — one observation either way, not a calibration — and skill and R² divide by the
-            spread of those same few numbers. MASE, MAE and RMSE are reported and are what the ranking uses.</div>` : ""}
-        </div>
-      </div>
-
-      <div class="pill-row" style="margin-top:10px">
-        <span class="subtle">${nSelected} of ${localRows(fit.rows).filter((r) => r.tunable && !r.is_benchmark).length} tunable models ticked to <b>tune</b>; ${nCarried} of ${nScorable} ticked to <b>select</b>. Tuning none is valid — every selected model is still scored on the test window. Seasonal naive has no hyperparameters; ETS and ARIMA/SARIMA were already order-searched at step 29.</span>
-      </div>
-      ${nSelected ? renderTuningControls(fit) : ""}
-
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-13">← Back</button>
-        ${state.tuneResult ? `<button class="pill" data-action="view-tuning">Open this series' results →</button>` : ""}
+      </div>`;
+  const roles = `<ul class="checks">${METRIC_ROLES.map((m) => `<li class="ck"><div><div class="ck-title">${esc(m.name)}</div><div class="ck-sub">${esc(m.role)}</div></div></li>`).join("")}</ul>`;
+  const mapeNote = `<div class="sub">MAPE is undefined at y=0 and explodes near it; asymmetric, so optimising it biases forecasts low. Dropped entirely on intermittent/lumpy series.</div>
+          <div class="sub" style="margin-top:6px">R² (skill vs. benchmark) can be negative — that's informative, not an error. Never a ranking metric.</div>
+          ${rowsAll.some((r) => r.low_evidence) ? `
+          <div class="sub" style="margin-top:6px">Skill and Cov95 read <b>suppressed</b> here: each fold scores
+            ${Math.min(...rowsAll.filter((r) => r.low_evidence).map((r) => r.points_per_fold))} points, under the
+            ${fit.low_evidence_points}-point threshold. MASE, MAE and RMSE are reported and are what the ranking uses.</div>` : ""}`;
+  const tickLine = `${nSelected} of ${rowsAll.filter((r) => r.tunable && !r.is_benchmark).length} tunable models ticked to <b>tune</b>; ${nCarried} of ${nScorable} ticked to <b>select</b>. Tuning none is valid — every selected model is still scored on the test window.`;
+  const back = `<button class="pill ghost" data-action="back-to-13">← Back</button>`;
+  const fwd = `${state.tuneResult ? `<button class="pill" data-action="view-tuning">Open this series' results →</button>` : ""}
         <button class="pill dark" data-action="start-tuning" ${state.busy || !nCarried ? "disabled" : ""}
                 ${!nCarried ? 'title="Select at least one model — the test window has nothing to score otherwise."' : ""}>${
-          !nCarried ? "Select a model →" : nSelected ? `Tune ${nSelected}, score ${nCarried} →` : `Score ${nCarried} model${nCarried === 1 ? "" : "s"} →`}</button>
+          !nCarried ? "Select a model →" : nSelected ? `Tune ${nSelected}, score ${nCarried} →` : `Score ${nCarried} model${nCarried === 1 ? "" : "s"} →`}</button>`;
+
+  if (isPanel()) {
+    // Inside the per-series dialog: the same pieces, as one compact card.
+    return `
+    <div class="card">
+      <div class="title-row">
+        <div>
+          <h2 class="dv" style="margin:0">Fit & validate · ${esc(current.label)}</h2>
+          <div class="mono-note">${sub}</div>
+        </div>
       </div>
+      ${warnings}
+      ${table}
+      ${renderEnsemblePanel(fit)}
+      <div class="pill-row" style="margin-top:10px"><span class="subtle">${tickLine}</span></div>
+      ${nSelected ? renderTuningControls(fit) : ""}
+      <div class="foot-row">${back}<div class="pill-row">${fwd}</div></div>
+    </div>`;
+  }
+  return `
+    ${pageHead({ title: "Validation leaderboard",
+      lede: "Every selected model is walked forward over the validation folds. MASE below 1 beats the seasonal-naive benchmark; the test window stays untouched until Tune & gate.",
+      meta: `<div class="page-meta">${esc(current.label)} · ${sub}</div>` })}
+    ${kpiStrip([
+      best ? { label: "Best model", value: best.mase.toFixed(2), tone: best.mase < 1 ? "good" : "warn", sub: `${esc(best.model)}${best.variant ? " · " + esc(best.variant) : ""}` } : null,
+      bestStd ? { label: "Best standard model", value: bestStd.mase.toFixed(2), sub: `${esc(bestStd.model)}${bestStd.variant ? " · " + esc(bestStd.variant) : ""}` } : null,
+      { label: "Beat the benchmark", value: `${beat} / ${scored.length}`, sub: "MASE below 1.00" },
+      { label: "Carried to the test window", value: `${nCarried}`, sub: `${nSelected} to tune` },
+    ])}
+    ${warnings}
+    ${panel(`${current.label} · ${rowsAll.length} models`, table, { flush: true, extra: `<span>sorted by MASE</span>` })}
+    ${renderEnsemblePanel(fit)}
+    ${nSelected ? panel("Tuning", renderTuningControls(fit)) : ""}
+    <div class="panel-row">
+      ${panel("Metric roles", roles)}${panel("MAPE / R² — report, don't rank", mapeNote)}
+      <div class="note-box"><b>Standard models stay visible.</b> Rows from layers (hybrid, ensemble) compete beside their plain versions, so you can compare before choosing.</div>
     </div>
+    ${pageFoot(back, fwd, tickLine)}
   `;
 }
 
@@ -8226,6 +8236,10 @@ function localRows(rows) {
 
 function renderScreen16() {
   if (!isPanel()) return renderFitAllControl() + fitSeriesBody();
+  const head = pageHead({ title: state.fitAll ? "Validation results" : "Train models",
+    lede: state.fitAll
+      ? "Every series was walked forward over its validation folds. Open a series for its full leaderboard; tick what goes on to tuning and the test window."
+      : "Fits every model chosen at eligibility, inside every fold. Seasonal naive is always fitted as the benchmark that MASE is measured against." });
   // The plan stays here -- this is where the ticks are made. The run and
   // its results moved to their own screen, so a half-hour search no longer
   // happens underneath three tables about something else.
@@ -8233,7 +8247,7 @@ function renderScreen16() {
   // The batch controls sit ABOVE the table: deciding what to run comes
   // before reading what a run produced.
   if (state.fitAll) {
-    return renderFitAllControl()
+    return head + renderFitAllControl()
       + renderFitAllTable(fitSeriesBody)
       + renderPooledResultsTable()
       + renderHeadToHeadTable()
@@ -8242,7 +8256,7 @@ function renderScreen16() {
   }
   // Before a run and while one is running the screen is a single card:
   // the invitation, then the progress. Nothing else has anything in it.
-  return renderFitAllControl() + tail;
+  return head + renderFitAllControl() + tail;
 }
 
 function fit1StrategyNote(t) {
@@ -8392,13 +8406,11 @@ function renderPanelTuneScreen() {
     const n = tunePlanEntries().length;
     const panels = panelSearchVariants().length;
     return `
-      <div class="card">
-        ${phaseBreadcrumb("G")}
-        <h2 class="dv" style="margin:0">Hyperparameter tuning · ${n} series${
-          panels ? ` · ${panels} panel model${panels === 1 ? "" : "s"}` : ""}</h2>
-        <div class="callout-blue">31 · Searching only the models you selected, scored on the validation
-          folds — never the test window. The base configuration is always trial 0, so the search can only
-          match or beat it.</div>
+      ${pageHead({ title: "Hyperparameter tuning",
+        lede: "Searching only the models you selected, scored on the validation folds — never the test window. The base configuration is always trial 0, so the search can only match or beat it.",
+        meta: `<div class="page-meta">${n} series${panels ? ` · ${panels} panel model${panels === 1 ? "" : "s"}` : ""}</div>` })}
+      <div class="panel">
+        ${p && p.total ? `<div class="progress" style="margin:0 0 12px"><i style="width:${pct}%"></i></div>` : ""}
         <div class="spinner-line">${p ? esc(p.message) : "starting…"} ${p && p.total ? `(${p.current}/${p.total} · ${pct}%)` : ""}</div>
         ${stepElapsedNote(state.tuneAllTiming)}
         <div class="mono-note">${panels
@@ -8408,13 +8420,11 @@ function renderPanelTuneScreen() {
           A search is a whole rolling walk per trial, so this is the longest thing the app does.</div>
       </div>`;
   }
-  return renderTunedSeriesTable() + renderPanelTuneTable() + renderTunedHeadToHead() + `
-    <div class="card">
-      <div class="foot-row">
-        <button class="pill ghost" data-action="tune-back-to-fit">← Back to 28–30</button>
-        <button class="pill dark" data-action="to-gate">To 32–33 · the test window →</button>
-      </div>
-    </div>`;
+  return pageHead({ title: "Tuning results",
+      lede: "Base against tuned for every series, on validation. The promotion gate on the test window comes next." })
+    + renderTunedSeriesTable() + renderPanelTuneTable() + renderTunedHeadToHead()
+    + pageFoot(`<button class="pill ghost" data-action="tune-back-to-fit">← Back to fitting</button>`,
+      `<button class="pill dark" data-action="to-gate">To the test window →</button>`);
 }
 
 
@@ -8550,13 +8560,11 @@ function renderScreen17() {
     const p = state.tuneProgress;
     const pct = p && p.total ? Math.round((100 * p.current) / p.total) : 0;
     return `
-      <div class="card">
-        ${phaseBreadcrumb("G")}
-        <h2 class="dv" style="margin:0">Hyperparameter tuning · ${esc(current.label)}</h2>
-        <div class="callout-blue">31 · Searching only the models you selected, scored on the validation folds — never the test window. The base configuration is always trial 0, so the search can only match or beat it.</div>
-        <div class="spinner-line">${p ? esc(p.message) : "starting…"} ${p && p.total ? `(${p.current}/${p.total} · ${pct}%)` : ""}</div>
-        ${stepElapsedNote(state.fitTiming)}
-      </div>`;
+      ${pageHead({ title: "Hyperparameter tuning", lede: "Searching only the models you selected, scored on the validation folds — never the test window. The base configuration is always trial 0, so the search can only match or beat it.",
+        meta: `<div class="page-meta">${esc(current.label)}</div>` })}
+      ${panel("Searching", `<div class="spinner-line">${p ? esc(p.message) : "starting…"} ${p && p.total ? `(${p.current}/${p.total} · ${pct}%)` : ""}</div>
+        ${p && p.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ""}
+        ${stepElapsedNote(state.fitTiming)}`)}`;
   }
   return tuneSeriesBody();
 }
@@ -8606,56 +8614,58 @@ function tuneSeriesBody() {
       <div class="banner warn">${esc(r.model)} searched only ${r.tuned.n_trials} of its ${r.tuned.budget_trials}-trial budget — ${esc(r.tuned.stopped_reason)}. Whatever it found came from a small sample of the space, so treat "tuned beat base on validation" as weak evidence here${fit1StrategyNote(t)}.</div>`).join("")}
   ` : `<div class="banner warn">No models were tuned — selecting none is valid. The test window is still scored so the promotion gate can apply its hard floor.</div>`;
 
-  return `
-    <div class="card">
-      ${phaseBreadcrumb("G")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">Hyperparameter tuning · ${esc(current.label)}</h2>
-          <div class="mono-note">31 · ${tunedRows.length} model${tunedRows.length === 1 ? "" : "s"} tuned on the validation folds · ${esc(t.method || "random")} search${t.budget && t.budget.timeout_s ? ` · ${Math.round(t.budget.timeout_s / 60)} min cap` : " · no time limit"}</div>
-        </div>
-        ${renderSeriesPicker()}
-      </div>
-
-      <div class="callout-blue">The base configuration is always trial 0, so the search can only match or beat it on the tuning folds. A tuned model losing at step 32 is therefore evidence of overfitting, not of a badly specified search.</div>
-
-      ${outcomes}
-
-      <div class="elig-table-wrap" style="margin-top:12px">
+  const sub = `${tunedRows.length} model${tunedRows.length === 1 ? "" : "s"} tuned on the validation folds · ${esc(t.method || "random")} search${t.budget && t.budget.timeout_s ? ` · ${Math.round(t.budget.timeout_s / 60)} min cap` : " · no time limit"}`;
+  const space = `<div class="elig-table-wrap tw">
         <table class="elig-table fit-table">
-          <thead><tr><th style="width:150px">FAMILY</th><th>PARAMETERS</th>
-            <th style="width:175px">METHOD (default)</th><th style="width:85px">TRIALS</th></tr></thead>
+          <thead><tr><th style="width:150px">Family</th><th>Parameters</th>
+            <th style="width:175px">Method (default)</th><th style="width:85px">Trials</th></tr></thead>
           <tbody>
-            ${t.search_space.map((s) => `
-              <tr class="${s.tunable ? "" : "elig-disqualified"}">
-                <td>${esc(s.family)}</td>
-                <td class="mono-note" style="white-space:normal">${esc(s.parameters)}</td>
-                <td class="mono-note" style="white-space:normal">${esc(s.method)}</td>
-                <td>${esc(s.trials)}</td>
+            ${t.search_space.map((x) => `
+              <tr class="${x.tunable ? "" : "elig-disqualified"}">
+                <td>${esc(x.family)}</td>
+                <td class="mono-note" style="white-space:normal">${esc(x.parameters)}</td>
+                <td class="mono-note" style="white-space:normal">${esc(x.method)}</td>
+                <td>${esc(x.trials)}</td>
               </tr>`).join("")}
           </tbody>
         </table>
-      </div>
-
-      <div class="step-grid" style="margin-top:12px">
-        <div class="step-card">
-          <div class="step-num">BUDGET</div>
-          <div class="mono-note">max_trials: ${Object.entries(t.budget.max_trials).map(([k, v]) => `${k.toLowerCase()} ${v}`).join(" · ")}</div>
-          <div class="mono-note">timeout ${t.budget.timeout_s}s · early_stop_patience ${t.budget.early_stop_patience}</div>
-          <div class="mono-note">inner splitter: TimeSeriesSplit, never KFold</div>
+      </div>`;
+  const budget = `<div class="sub">max_trials: ${Object.entries(t.budget.max_trials).map(([k, v]) => `${k.toLowerCase()} ${v}`).join(" · ")}</div>
+          <div class="sub">timeout ${t.budget.timeout_s}s · early_stop_patience ${t.budget.early_stop_patience}</div>
+          <div class="sub">inner splitter: TimeSeriesSplit, never KFold</div>`;
+  const untouched = `<div class="sub">lag set · window sizes · seasonal period · transform · detrending choice</div>
+          <div class="sub" style="margin-top:6px">Anything that changes what data the model sees rather than how it fits. Those were decided in Prepare and Features on training data — moving them into the tuner turns a bounded search into an unbounded one.</div>`;
+  const callout = `The base configuration is always trial 0, so the search can only match or beat it on the tuning folds. A tuned model losing at step 32 is therefore evidence of overfitting, not of a badly specified search.`;
+  const back = `<button class="pill ghost" data-action="back-to-16">← Back</button>`;
+  const fwd = `<button class="pill dark" data-action="to-gate">Test window &amp; promotion gate →</button>`;
+  if (isPanel()) {
+    return `
+    <div class="card">
+      <div class="title-row">
+        <div>
+          <h2 class="dv" style="margin:0">Hyperparameter tuning · ${esc(current.label)}</h2>
+          <div class="mono-note">31 · ${sub}</div>
         </div>
-        <div class="step-card">
-          <div class="step-num">WHAT TUNING MUST NOT TOUCH</div>
-          <div class="mono-note">lag set · window sizes · seasonal period · transform · detrending choice</div>
-          <div class="mono-note">Anything that changes what data the model sees rather than how it fits. Those were decided in Phases E and F on training data — moving them into the tuner turns a bounded search into an unbounded one.</div>
-        </div>
       </div>
-
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-16">← Back</button>
-        <button class="pill dark" data-action="to-gate">Test window &amp; promotion gate →</button>
-      </div>
-    </div>
+      <div class="callout-blue">${callout}</div>
+      ${outcomes}
+      <div style="margin-top:12px">${space}</div>
+      <div class="foot-row">${back}${fwd}</div>
+    </div>`;
+  }
+  const gains = tunedRows.filter((r) => r.tuned.val_mase != null && r.tuned.base_val_mase != null);
+  const improved = gains.filter((r) => r.tuned.val_mase < r.tuned.base_val_mase).length;
+  return `
+    ${pageHead({ title: "Hyperparameter tuning", lede: callout,
+      meta: `<div class="page-meta">${esc(current.label)} · ${sub}</div>`, actions: renderSeriesPicker() })}
+    ${kpiStrip([
+      { label: "Models tuned", value: fmtNum(tunedRows.length) },
+      { label: "Improved on validation", value: `${improved} / ${gains.length || 0}`, tone: improved ? "good" : "" },
+      { label: "Search", value: t.method || "random", sub: t.budget && t.budget.timeout_s ? `${Math.round(t.budget.timeout_s / 60)} min cap per model` : "no time limit" },
+    ])}
+    ${withSide(`${panel("Search outcomes", outcomes)}${panel("Search space", space, { flush: true })}`,
+      `${panel("Budget", budget)}${panel("What tuning must not touch", untouched)}`)}
+    ${pageFoot(back, fwd)}
   `;
 }
 
@@ -9047,18 +9057,17 @@ function renderPanelGateScreen() {
         : "Tick a series or a pooled model first →"}</button>`;
 
   return `
-    <div class="card">
-      ${phaseBreadcrumb("G")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">32–33 · Test window &amp; select models</h2>
-          <div class="mono-note">32–33 · scored once, simultaneously · ${g.n_scored} of ${(g.series || []).length} series scored</div>
-        </div>
-      </div>
-      <div class="callout-blue">Every number here was scored on the held-out window once, after the search at 31–33 finished. Tick what carries into step 34; a series' own configurations are chosen inside its dialog, and this says whether that series is refit at all.</div>
-
-      <h3 class="dv" style="margin:14px 0 0">Series results · ${(g.series || []).length}</h3>
-      <div class="mono-note">The best configuration fitted on each series alone, and what it scored on that series' own test window.</div>
+    ${pageHead({ title: "Test window & select models",
+      lede: "Every number here was scored on the held-out window once, after the search finished. Tick what carries into the refit; a series' own configurations are chosen inside its dialog.",
+      meta: `<div class="page-meta">scored once, simultaneously · ${g.n_scored} of ${(g.series || []).length} series scored</div>` })}
+    ${kpiStrip([
+      { label: "Series scored", value: `${g.n_scored} / ${(g.series || []).length}` },
+      { label: "Series to refit", value: fmtNum(nSeries), tone: nSeries ? "good" : "" },
+      { label: "Pooled models to refit", value: fmtNum(nPooled) },
+    ])}
+    <div class="panel">
+      <div class="panel-head"><h2 class="panel-title">Series results · ${(g.series || []).length}</h2>
+        <div class="panel-extra">best configuration on each series alone, scored on its own test window</div></div>
       ${renderSeriesTable({
         headers: [
           { label: "Series", width: "200px" },
@@ -9080,8 +9089,10 @@ function renderPanelGateScreen() {
           + "Leaving it at the recommendation is the common path — the server resolves it at refit time.",
       })}
 
-      <h3 class="dv" style="margin:18px 0 0">Pooled model results · ${(g.pooled || []).length}</h3>
-      <div class="mono-note">One model trained across the panel. Its verdict covers every series it was fitted on, so ticking it refits that one model for all of them.</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2 class="panel-title">Pooled model results · ${(g.pooled || []).length}</h2>
+        <div class="panel-extra">one model across the panel — ticking it refits it for every series it covers</div></div>
       ${renderPooledPickTable({
         rows: g.pooled || [],
         action: "gate-include-pooled",
@@ -9124,12 +9135,8 @@ function renderPanelGateScreen() {
         note: "TEST median is the median of the covered series' scaled MASE, where the benchmark is 1.00 — "
           + "below 1.00 means the median series is better off with this one pooled model than with its own benchmark.",
       })}
-
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-17">← Back to 31–33</button>
-        ${forward}
-      </div>
     </div>
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-17">← Back to tuning</button>`, forward)}
   `;
 }
 
@@ -9209,23 +9216,17 @@ function renderScreen18() {
   const forward = `<button class="pill dark" data-action="to-refit" ${kept ? "" : "disabled"}>${kept ? "Refit on full history →" : "Keep a configuration first →"}</button>`;
 
   return `
-    <div class="card">
-      ${phaseBreadcrumb("G")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">Test window &amp; the promotion gate · ${esc(current.label)}</h2>
-          <div class="mono-note">32–33 · scored once, simultaneously${bench ? ` · ${bench.n_test_periods} held-out periods` : ""}</div>
-        </div>
-      </div>
-
-      ${gateSeriesBody()}
-      ${renderEnsembleTuningCard(t)}
-
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-17">← Back</button>
-        ${forward}
-      </div>
-    </div>
+    ${pageHead({ title: "Test window & the promotion gate",
+      lede: "Every carried configuration meets the held-out test window once, at the same time. Tick what goes on to the refit.",
+      meta: `<div class="page-meta">${esc(current.label)} · scored once, simultaneously${bench ? ` · ${bench.n_test_periods} held-out periods` : ""}</div>`,
+      actions: renderSeriesPicker() })}
+    ${kpiStrip([
+      bench && bench.mase != null ? { label: "Benchmark on test", value: bench.mase.toFixed(2), sub: "seasonal naive" } : null,
+      { label: "Configurations kept", value: fmtNum(kept), tone: kept ? "good" : "warn", sub: kept ? "go on to the refit" : "keep at least one" },
+    ])}
+    ${panel("", gateSeriesBody())}
+    ${renderEnsembleTuningCard(t)}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-17">← Back</button>`, forward)}
   `;
 }
 
@@ -9534,23 +9535,19 @@ function renderScreen20() {
   if (!r) {
     const p = state.refitProgress;
     return `
-      <div class="card">
-        ${phaseBreadcrumb("G")}
-        <h2 class="dv" style="margin:0">Refit on full history · ${esc(current.label)}</h2>
-        <div class="mono-note">34 · retraining every checked configuration on train + validation + test</div>
-        <div class="spinner-line" style="margin-top:12px">${p ? esc(p.message || "") : "starting…"}${p && p.total ? ` — ${p.current}/${p.total}` : ""}</div>
+      ${pageHead({ title: "Refit on full history", lede: "Retraining every kept configuration on train + validation + test.",
+        meta: `<div class="page-meta">${esc(current.label)}</div>` })}
+      <div class="panel">
+        <div class="spinner-line">${p ? esc(p.message || "") : "starting…"}${p && p.total ? ` — ${p.current}/${p.total}` : ""}</div>
         ${stepElapsedNote(state.refitTiming)}
         <div class="mono-note" style="margin-top:8px">Each configuration is retrained with its exact hyperparameters — never re-searched. Re-running the search on more data can land on different orders than were validated, and then the number you saw no longer describes the model you get.</div>
       </div>`;
   }
   if (r.no_picks) {
     return `
-      <div class="card">
-        ${phaseBreadcrumb("G")}
-        <h2 class="dv" style="margin:0">Refit on full history</h2>
-        <div class="banner warn" style="margin-top:10px">${esc(r.note || "Nothing selectable was checked at step 33.")}</div>
-        <div class="foot-row"><button class="pill ghost" data-action="back-to-19">← Back to selection</button></div>
-      </div>`;
+      ${pageHead({ title: "Refit on full history" })}
+      <div class="banner warn">${esc(r.note || "Nothing selectable was checked at step 33.")}</div>
+      ${pageFoot(`<button class="pill ghost" data-action="back-to-19">← Back to selection</button>`)}`;
   }
 
   const expanded = state.refitExpanded || new Set();
@@ -9562,28 +9559,17 @@ function renderScreen20() {
   const failed = r.results.filter((x) => x.error);
 
   return `
-    <div class="card">
-      ${phaseBreadcrumb("G")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">Refit on full history · ${esc(current.label)}</h2>
-          <div class="mono-note">34 · ${r.results.length} configuration${r.results.length === 1 ? "" : "s"} retrained on all ${r.n_rows} periods, through ${esc(r.history_end)}</div>
-        </div>
-      </div>
-      ${refitSeriesBody()}
-
-      <div class="foot-row">
-        <div style="display:flex;gap:10px;align-items:center">
-          <button class="pill ghost" data-action="back-to-19">← Back to the gate</button>
-          <a class="pill" data-action="to-export" style="cursor:pointer">To bundles →</a>
-        </div>
-        <!-- The primary action here is to RUN IT AGAIN. Changing what is
-             kept at step 32 and refitting is the loop this screen is for;
-             exporting belongs to step 35 and sits beside it as a link,
-             not as this screen's main button. -->
-        <button class="pill dark" data-action="to-refit" ${state.busy ? "disabled" : ""}>${state.busy ? "…" : "Refit again"}</button>
-      </div>
-    </div>
+    ${pageHead({ title: "Refit on full history",
+      lede: "The kept configurations are retrained on every period, with their exact settings — never re-searched — so the model you deploy is the one that was validated.",
+      meta: `<div class="page-meta">${esc(current.label)} · ${r.results.length} configuration${r.results.length === 1 ? "" : "s"} retrained on all ${r.n_rows} periods, through ${esc(r.history_end)}</div>` })}
+    ${kpiStrip([
+      { label: "Configurations refit", value: fmtNum(r.results.length - failed.length), tone: failed.length ? "warn" : "good", sub: failed.length ? `${failed.length} failed` : "all succeeded" },
+      { label: "Periods used", value: fmtNum(r.n_rows), sub: `through ${esc(r.history_end)}` },
+    ])}
+    ${panel("", refitSeriesBody())}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-19">← Back to the gate</button>
+        <button class="pill ghost" data-action="to-refit" ${state.busy ? "disabled" : ""}>${state.busy ? "…" : "Refit again"}</button>`,
+      `<button class="pill dark" data-action="to-export">To bundles →</button>`)}
   `;
 }
 
@@ -9714,7 +9700,7 @@ function renderScreen21() {
   // On a panel the screen is a list of series and nothing is open yet, so
   // there is no manifest to wait for -- only the dialog needs one, and it
   // loads its own.
-  if (!raw && !isPanel()) return `<div class="card">${phaseBreadcrumb("G")}<span class="spinner-line">assembling bundles…</span></div>`;
+  if (!raw && !isPanel()) return `${pageHead({ title: "Download bundles" })}<div class="panel"><span class="spinner-line">assembling bundles…</span></div>`;
   // On a panel the pooled models have their OWN table below, for the same
   // reason they have one at 32-33 and 34: a pooled model is one model
   // across the pool, not a row in one series' list. So a series' table
@@ -9788,16 +9774,10 @@ function renderScreen21() {
 
   const ok = m.bundles.filter((b) => !b.error);
 
-  return `
-    <div class="card">
-      ${phaseBreadcrumb("G")}
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">${isPanel() ? "35 · Deployable bundles &amp; saved models" : `Deployable bundles · ${esc(current.label)}`}</h2>
-          <div class="mono-note">35 · one self-contained zip per configuration</div>
-        </div>
-      </div>
-      ${isPanel() ? renderPhaseGTable({
+  const downloadAll = ok.length > 1
+    ? `<a class="pill dark" href="${allBundlesUrl()}" download>Download all ${ok.length} →</a>`
+    : (ok.length === 1 ? `<a class="pill dark" href="${bundleUrl(ok[0].key)}" download>Download bundle →</a>` : "");
+  const gtable = isPanel() ? renderPhaseGTable({
         body,
         only: (state.exportInclude || {}).series || null,
         action: "bundles-open",
@@ -9820,16 +9800,50 @@ function renderScreen21() {
               : "every zip is built when you open it — that is when the models are pickled",
           };
         },
-      }) : body()}
-
-      ${isPanel() ? renderPooledBundlesTable() : ""}
-
-      <div class="foot-row">
-        <button class="pill ghost" data-action="back-to-20">← Back to refit</button>
-        <span class="pill ghost" data-action="goto-predict">Predict with a saved model</span>
-        ${ok.length > 1 ? `<a class="pill dark" href="${allBundlesUrl()}" download>Download all ${ok.length} →</a>` : (ok.length === 1 ? `<a class="pill dark" href="${bundleUrl(ok[0].key)}" download>Download bundle →</a>` : "")}
-      </div>
-    </div>
+      }) : "";
+  // One card per bundle on a single series: what is in it, its size, and
+  // the two things you do with it -- download it, or save it under a name.
+  const cards = () => `
+    ${state.saveError ? `<div class="banner error">${esc(state.saveError)}</div>` : ""}
+    ${state.saveNotice ? `<div class="banner ok">Saved as <b>${esc(state.saveNotice.name)}</b>${state.saveNotice.version ? ` · <b>v${esc(String(state.saveNotice.version))}</b>` : ""} — it is now in <span class="pill small dark" data-action="goto-predict">Predict</span>, and will still be there after a restart.</div>` : ""}
+    ${ok.length ? "" : `<div class="banner warn">Nothing could be assembled. Run step 34 first.</div>`}
+    <div class="bundle-grid">${m.bundles.map((b) => `
+      <section class="bundle-card${b.recommended ? " recommended" : ""}${b.error ? " failed" : ""}">
+        <div class="bundle-head">
+          <div><h2 class="panel-title" style="text-transform:none;letter-spacing:0">${esc(b.model)} · ${esc(b.variant)}</h2>
+            <div class="sub">${esc(b.config)}${b.forced_override ? " (override)" : ""}</div></div>
+          ${b.recommended ? `<span class="status-badge eligible">recommended</span>` : b.error ? `<span class="status-badge disqualified">failed</span>` : ""}
+        </div>
+        ${b.error ? `<div class="sub">${esc(b.error)}</div>` : `
+        <div class="bundle-stats"><div><div class="kpi-label">Size</div><div class="kpi-value" style="font-size:18px">${humanBytes(b.bytes)}</div></div>
+          <div><div class="kpi-label">File</div><div class="mono-note">${esc(b.filename || "—")}</div></div></div>
+        <ul class="bundle-files">${(b.contents || []).slice(0, 8).map((f) => `<li><code>${esc(f)}</code></li>`).join("")}${(b.contents || []).length > 8 ? `<li class="sub">and ${(b.contents || []).length - 8} more</li>` : ""}</ul>
+        <div class="bundle-actions">
+          <a class="pill small dark" href="${bundleUrl(b.key)}" download>Download</a>
+          <span class="save-cell">
+            <input type="text" maxlength="80" placeholder="Save as, e.g. weekly sales v1" aria-label="Name to save ${esc(b.model)} under"
+                   value="${esc(state.saveNames[b.key] || "")}" data-action="save-name" data-key="${esc(b.key)}">
+            <span class="pill small" data-action="save-model" data-key="${esc(b.key)}"
+                  ${state.savingKey === b.key ? "disabled" : ""}>${state.savingKey === b.key ? "saving…" : "Save"}</span>
+          </span>
+        </div>
+        ${nextVersionNote()}
+        ${savedFromThisRun(b.key, m.series_key || "").map((sm) =>
+          `<div class="mono-note ok">✓ saved as <b>${esc(sm.name)}</b>${versionTag(sm)}</div>`).join("")}`}
+      </section>`).join("")}</div>`;
+  const side = `${panel("Run it", `<div class="sub"><code>pip install -r requirements.txt</code>, then <code>python inference.py --data your.csv</code>. Versions are pinned exactly to what the model was fitted under.</div>
+      <div class="sub" style="margin-top:8px"><code>--mode frozen</code> reproduces the bundled reference forecast, so you can check a bundle works before trusting it with your own data.</div>`)}
+    ${panel("What the script refuses to do", `<div class="sub">It never refits a statistic — every median, clip bound, scaler and trend line is read from <code>preprocessing.json</code>. It will not run on the wrong cadence, or on less history than the model's features reach back over.</div>`)}
+    <div class="note-box">One zip per model, never a shared folder: two models can need incompatible library versions.</div>`;
+  return `
+    ${pageHead({ title: isPanel() ? "Deployable bundles & saved models" : "Download bundles",
+      lede: "Each bundle is a self-contained folder: the refit model, its frozen preprocessing and a script that forecasts from new data.",
+      meta: `<div class="page-meta">${isPanel() ? "one self-contained zip per configuration" : `${esc(current.label)} · ${ok.length} bundle${ok.length === 1 ? "" : "s"}`}</div>`,
+      actions: isPanel() ? "" : (ok.length > 1 ? `<a class="pill" href="${allBundlesUrl()}" download>Download all (.zip)</a>` : "") })}
+    ${isPanel() ? gtable + renderPooledBundlesTable() : withSide(cards(), side)}
+    ${!isPanel() && m.multi ? `<div class="note-box" style="margin-top:var(--s4)">Downloading all of them gives a folder of independently runnable zips plus <code>comparison.csv</code>, which lists what each one scored side by side.</div>` : ""}
+    ${pageFoot(`<button class="pill ghost" data-action="back-to-20">← Back to refit</button>`,
+      `<span class="pill" data-action="goto-predict">Predict with a saved model</span>${downloadAll}`)}
   `;
 }
 
@@ -10677,7 +10691,7 @@ function renderProjects() {
   const cards = list === null
     ? `<span class="spinner-line">loading projects…</span>`
     : list.length === 0
-      ? `<p class="mono-note">No projects yet. Make one above — every training run inside it is
+      ? `<p class="mono-note">No projects yet. Make one with the form alongside — every training run inside it is
            saved as you go.</p>`
       : `<div class="proj-grid">${list.map((p) => `
           <button class="proj-card" data-action="project-open" data-id="${esc(p.id)}">
@@ -10690,16 +10704,19 @@ function renderProjects() {
             </span>
           </button>`).join("")}</div>`;
 
+  const runs = (list || []).reduce((a, p) => a + (p.run_count || 0), 0);
+  const saved = (list || []).reduce((a, p) => a + (p.model_count || 0), 0);
   return `
-    <div class="card">
-      <div class="title-row">
-        <div>
-          <h1 class="dv" style="margin:0">Projects</h1>
-          <div class="mono-note">a project holds training runs; each run is saved as you go and can be resumed at the step you left it</div>
-        </div>
-      </div>
-      ${state.projectsError ? `<div class="banner error">${esc(state.projectsError)}</div>` : ""}
-      <div class="proj-form">
+    ${pageHead({ title: "Projects", eyebrow: "Train",
+      lede: "Each project keeps its runs, saved models and plans together. Every run is saved as you go and resumes at the step you left it." })}
+    ${list ? kpiStrip([
+      { label: "Projects", value: fmtNum(list.length) },
+      { label: "Runs", value: fmtNum(runs) },
+      { label: "Saved models", value: fmtNum(saved) },
+    ]) : ""}
+    ${state.projectsError ? `<div class="banner error">${esc(state.projectsError)}</div>` : ""}
+    ${withSide(panel("Your projects", cards), panel("New project", `
+      <div class="proj-form stack">
         <label>Name
           <input type="text" maxlength="80" placeholder="e.g. Store demand 2026"
                  value="${esc(state.projectDraft.name)}" data-action="project-draft-name">
@@ -10710,22 +10727,17 @@ function renderProjects() {
         </label>
         <button class="pill dark" data-action="project-create" ${state.projectBusy ? "disabled" : ""}>
           ${state.projectBusy ? "creating…" : "Create project"}</button>
-      </div>
-      <h3 class="proj-section">Your projects</h3>
-      ${cards}
-      <div class="foot-row">
-        <button class="pill ghost" data-action="go-home">← Start</button>
-        <button class="pill ghost" data-action="project-scratch-run"
+      </div>`))}
+    ${pageFoot(`<button class="pill ghost" data-action="go-home">← Start</button>`,
+      `<button class="pill" data-action="project-scratch-run"
                 title="nothing is written to disk; the run is lost when the server stops">
-          Train without a project →</button>
-      </div>
-    </div>`;
+          Train without a project →</button>`)}`;
 }
 
 /** 51 -- one project: its runs, to resume or start, and its saved models. */
 function renderProject() {
   const p = state.project;
-  if (!p) return `<div class="card"><span class="spinner-line">loading project…</span></div>`;
+  if (!p) return `${pageHead({ title: "Project", eyebrow: "Train" })}<div class="panel"><span class="spinner-line">loading project…</span></div>`;
   const ed = state.projectEdit;
 
   const header = ed
@@ -10737,16 +10749,7 @@ function renderProject() {
           <button class="pill ghost" data-action="project-edit-cancel">Cancel</button>
         </span>
       </div>`
-    : `<div class="title-row">
-        <div>
-          <h1 class="dv" style="margin:0">${esc(p.name)}</h1>
-          <div class="mono-note">${p.description ? esc(p.description) : "created " + esc(fmtWhen(p.created_at))}</div>
-        </div>
-        <span>
-          <button class="pill ghost small" data-action="project-edit">Edit</button>
-          <button class="pill ghost small" data-action="project-delete">Delete</button>
-        </span>
-      </div>`;
+    : "";
 
   const runRows = p.runs.length
     ? p.runs.map((r) => {
@@ -10780,29 +10783,28 @@ function renderProject() {
     : `<p class="mono-note">None yet. A run's last step saves its models here, and Predict can use them.</p>`;
 
   return `
-    <div class="card">
-      ${header}
-      ${state.projectsError ? `<div class="banner error">${esc(state.projectsError)}</div>` : ""}
-      <div class="proj-actions">
-        <button class="pill dark" data-action="project-new-run">+ New training run</button>
-        <span class="mono-note">uploads a file into this project; every step is saved as you go</span>
-      </div>
-      <h3 class="proj-section">Runs</h3>
-      <div class="elig-table-wrap">
+    ${pageHead({ title: ed ? "Edit project" : p.name, eyebrow: "Train · project",
+      lede: ed ? "" : (p.description ? esc(p.description) : "created " + esc(fmtWhen(p.created_at))),
+      actions: ed ? "" : `<button class="pill ghost small" data-action="project-edit">Edit</button>
+          <button class="pill ghost small" data-action="project-delete">Delete</button>
+          <button class="pill dark" data-action="project-new-run">+ New training run</button>` })}
+    ${ed ? panel("", header) : ""}
+    ${state.projectsError ? `<div class="banner error">${esc(state.projectsError)}</div>` : ""}
+    ${kpiStrip([
+      { label: "Runs", value: fmtNum(p.runs.length) },
+      { label: "Saved models", value: fmtNum(p.models.length) },
+      { label: "Last activity", html: `<span style="font-size:18px">${esc(fmtWhen(p.last_activity || p.created_at))}</span>` },
+    ])}
+    ${withSide(panel("Runs", `<div class="elig-table-wrap tw">
         <table class="elig-table fit-table">
-          <thead><tr><th>FILE</th><th>LEFT AT</th><th>FURTHEST</th><th>SAVED MODELS</th><th>UPDATED</th><th></th></tr></thead>
+          <thead><tr><th>File</th><th>Left at</th><th>Furthest</th><th>Saved models</th><th>Updated</th><th></th></tr></thead>
           <tbody>${runRows}</tbody>
         </table>
       </div>
-      <p class="mono-note" style="margin-top:8px">A fit, tune or refit still running when the server
-        stops cannot be resumed — its run comes back at that step, ready to start it again.</p>
-      <h3 class="proj-section">Saved models</h3>
-      ${models}
-      <div class="foot-row">
-        <button class="pill ghost" data-action="goto-projects">← All projects</button>
-        ${p.models.length ? `<button class="pill ghost" data-action="goto-predict">Predict with a saved model →</button>` : "<span></span>"}
-      </div>
-    </div>`;
+      <div class="sub panel-pad">A fit, tune or refit still running when the server stops cannot be resumed — its run comes back at that step, ready to start it again.</div>`, { flush: true }),
+      panel("Saved models", models))}
+    ${pageFoot(`<button class="pill ghost" data-action="goto-projects">← All projects</button>`,
+      p.models.length ? `<button class="pill" data-action="goto-predict">Predict with a saved model →</button>` : "")}`;
 }
 
 // ============================================================ landing ===
@@ -11038,6 +11040,8 @@ function predictReach(screen) {
 }
 
 function predictSteps(current) {
+  return "";  // the top bar's sub-tabs replace this strip
+  // eslint-disable-next-line no-unreachable
   return `<div class="predict-steps">
     ${PREDICT_STEPS.map((st) => {
       const done = st.screen < current && predictReach(st.screen);
@@ -11061,7 +11065,7 @@ function predictModelLine(m) {
 function renderPredictModels() {
   const models = state.savedModels;
   if (models === null) {
-    return `<div class="card"><h1 class="dv">Predict</h1><span class="spinner-line">loading saved models…</span></div>`;
+    return `${pageHead({ title: "Pick a saved model" })}<div class="panel"><span class="spinner-line">loading saved models…</span></div>`;
   }
   const picked = models.find((m) => m.id === state.predictModelId) || null;
 
@@ -11083,32 +11087,28 @@ function renderPredictModels() {
         </tr>`).join("")
     : `<tr><td colspan="8" class="mono-note">No saved models yet. Train one first — step 35 saves it under a name.</td></tr>`;
 
+  const ens = models.filter((m) => m.model === "Ensemble").length;
   return `
-    ${predictSteps(40)}
-    <div class="card">
-      <div class="title-row">
-        <div>
-          <h1 class="dv" style="margin:0">Pick a saved model</h1>
-          <div class="mono-note">each one carries its own preprocessing, so the file it wants is the file it was trained on</div>
-        </div>
-        <span class="pill ghost" data-action="predict-refresh">Refresh</span>
-      </div>
-      ${state.savedModelsError ? `<div class="banner error">${esc(state.savedModelsError)}</div>` : ""}
-      <div class="elig-table-wrap" style="margin-top:10px">
+    ${pageHead({ title: "Pick a saved model",
+      lede: "Each saved model carries its own preprocessing, so the file it wants is the file it was trained on.",
+      actions: `<span class="pill ghost" data-action="predict-refresh">Refresh</span>` })}
+    ${kpiStrip([
+      { label: "Saved models", value: fmtNum(models.length), sub: `${ens} ensemble${ens === 1 ? "" : "s"} · ${models.length - ens} single` },
+      picked ? { label: "Selected", html: `<span style="font-size:18px">${esc(picked.name)}</span>`, sub: `${esc(picked.model || "")} · ${esc(picked.frequency || "")}` } : null,
+    ])}
+    ${state.savedModelsError ? `<div class="banner error">${esc(state.savedModelsError)}</div>` : ""}
+    ${panel("Saved models", `<div class="elig-table-wrap tw">
         <table class="elig-table fit-table">
-          <thead><tr><th></th><th>NAME</th><th>TARGET</th><th>CADENCE</th>
-            <th title="periods of history the bundle demands before it will forecast">HISTORY</th>
-            <th>SAVED</th><th>TRAINED FROM</th><th></th></tr></thead>
+          <thead><tr><th></th><th>Name</th><th>Target</th><th>Cadence</th>
+            <th title="periods of history the bundle demands before it will forecast">History</th>
+            <th>Saved</th><th>Trained from</th><th></th></tr></thead>
           <tbody>${modelRows}</tbody>
         </table>
-      </div>
-      <div class="foot-row">
-        <button class="pill ghost" data-action="go-home">← Start</button>
-        <button class="pill dark" data-action="predict-goto" data-screen="41" ${picked ? "" : "disabled"}>
+      </div>`, { flush: true })}
+    ${pageFoot(`<button class="pill ghost" data-action="go-home">← Start</button>`,
+      `<button class="pill dark" data-action="predict-goto" data-screen="41" ${picked ? "" : "disabled"}>
           ${picked ? `Next: new data for ${esc(picked.name)} →` : "Next: new data →"}
-        </button>
-      </div>
-    </div>`;
+        </button>`)}`;
 }
 
 /** 41 — the file, and the two gates it has to pass. */
@@ -11118,19 +11118,16 @@ function renderPredictData() {
   const up = state.predictUpload;
   const ready = !!(up && up.check.ok);
 
+  const side = panel("Checked before anything runs", `<ul class="checks">
+      ${checkItem(up ? (up.check.ok ? "done" : "bad") : "todo", "Columns", "match the training file")}
+      ${checkItem(up && up.dates ? (up.dates.ok === false ? "bad" : "done") : "todo", "Dates", "on the cadence this model was trained on")}
+      ${checkItem(up && up.history ? (up.history.ok === false ? "bad" : "done") : "todo", "History", "as long as its features reach back")}
+    </ul>`);
   return `
-    ${predictSteps(41)}
-    <div class="card">
-      <div class="title-row">
-        <div>
-          <h1 class="dv" style="margin:0">New data for ${esc(picked.name)}</h1>
-          ${predictModelLine(picked)}
-        </div>
-      </div>
-      <div class="mono-note" style="margin:10px 0 6px">
-        Checked before anything runs: the columns against the training file, the dates against the
-        cadence this model was trained on, and the length against what its features reach back to.
-      </div>
+    ${pageHead({ title: `New data for ${picked.name}`,
+      lede: "Upload the latest history. The bundle refuses rather than guesses: wrong columns, a different cadence or too little history stop the forecast.",
+      meta: predictModelLine(picked) })}
+    ${withSide(panel(up ? "File" : "", `
       ${up ? `
         <div class="file-box">
           <div class="row">
@@ -11150,12 +11147,9 @@ function renderPredictData() {
         <input type="file" id="predictFile" style="display:none" accept=".csv,.tsv,.txt,.xls,.xlsx,.json,.parquet">
       `}
       ${state.predictBusy && !up ? `<div class="spinner-line">reading file…</div>` : ""}
-      ${state.predictError && !up ? `<div class="banner error" style="margin-top:10px">${esc(state.predictError)}</div>` : ""}
-      <div class="foot-row">
-        <button class="pill ghost" data-action="predict-goto" data-screen="40">← Saved model</button>
-        <button class="pill dark" data-action="predict-goto" data-screen="42" ${ready ? "" : "disabled"}>Next: forecast →</button>
-      </div>
-    </div>`;
+      ${state.predictError && !up ? `<div class="banner error" style="margin-top:10px">${esc(state.predictError)}</div>` : ""}`), side)}
+    ${pageFoot(`<button class="pill ghost" data-action="predict-goto" data-screen="40">← Saved model</button>`,
+      `<button class="pill dark" data-action="predict-goto" data-screen="42" ${ready ? "" : "disabled"}>Next: forecast →</button>`)}`;
 }
 
 /** 42 — run it, and read what came back. */
@@ -11414,7 +11408,7 @@ async function recomputePlan() {
 
 function renderPlan() {
   const pl = state.plan;
-  if (!pl) return `${predictSteps(43)}<div class="card"><div class="subtle">Loading saved forecasts…</div></div>`;
+  if (!pl) return `${pageHead({ title: "Order plan" })}<div class="panel"><span class="spinner-line">Loading saved forecasts…</span></div>`;
   const st = pl.settings;
   const res = pl.result;
   const cr = res ? res.critical_ratio : null;
@@ -11448,13 +11442,8 @@ function renderPlan() {
       <td>${cell("on_hand")}</td><td>${cell("on_order")}</td>
       ${limitsOn ? `<td>${cell("unit_cost")}</td><td>${cell("unit_volume")}</td>` : ""}${result}</tr>`;
   }).join("");
-  return `
-    ${predictSteps(43)}
-    <div class="card">
-      <h1 class="dv" style="margin:0">Plan orders</h1>
-      <div class="mono-note">Layer L6 · order quantities from each saved model's latest forecast (newsvendor). Nothing is forecast again here.</div>
-
-      <div class="plan-settings">
+  const inputs = `
+      <div class="plan-settings stack">
         ${field("stockout_cost", "Stockout cost per unit")}
         ${field("holding_cost", "Holding cost per unit")}
         ${field("cover_periods", "Periods an order must cover", "1", "lead time + review period")}
@@ -11463,40 +11452,49 @@ function renderPlan() {
         ${field("error_correlation", "Error correlation across periods", "0.1", "0 = independent · 1 = move together")}
         ${field("budget", "Purchase budget (shared)", "any", "Σ unit cost × order · blank = none")}
         ${field("capacity", "Capacity (shared)", "any", "Σ unit volume × order · blank = none")}
-        <div class="plan-target">
-          <div class="mono-note">Target = stockout ÷ (stockout + holding)</div>
-          <div class="plan-target-value">${cr != null ? `P${Math.round(cr * 100)} · in stock ${Math.round(cr * 100)}% of the time` : "—"}</div>
-        </div>
       </div>
-      ${pl.error ? `<div class="banner error" style="margin-top:10px">${esc(pl.error)}</div>` : ""}
-
-      <div class="pill-row" style="margin:12px 0">
+      <div class="pill-row" style="margin-top:14px">
         <label class="pill ghost" style="cursor:pointer">Upload rules CSV
           <input type="file" accept=".csv,text/csv" data-action="plan-rules" style="display:none"></label>
-        ${pl.rules ? `<span class="mono-note">${esc(pl.rules.name)} — overrides typed values for the models it names</span>
-          <button class="pill ghost" data-action="plan-rules-clear">Remove</button>` : `<span class="mono-note">optional · columns: model, ${esc((pl.ruleColumns || []).join(", "))}</span>`}
+        ${pl.rules ? `<button class="pill ghost" data-action="plan-rules-clear">Remove</button>` : ""}
       </div>
-      ${res && res.problems && res.problems.length ? `<div class="banner warn">${res.problems.map((p) => `<div>${esc(p)}</div>`).join("")}</div>` : ""}
-
-      <div class="elig-table-wrap"><table class="elig-table">
+      <div class="sub" style="margin-top:6px">${pl.rules ? `${esc(pl.rules.name)} — overrides typed values for the models it names`
+        : `optional · columns: model, ${esc((pl.ruleColumns || []).join(", "))}`}</div>`;
+  const limitBars = res && res.limits ? Object.entries(res.limits).map(([name, u]) => {
+    const pct = u.limit ? Math.min(100, Math.round(100 * u.used / u.limit)) : 0;
+    return `<div class="limit">
+        <div class="limit-head"><span>${esc(name)}</span><span class="num">${num(u.used)} of ${num(u.limit)}</span></div>
+        <div class="track"><div class="fill${u.binding ? " warn" : ""}" style="width:${pct}%"></div></div>
+        <div class="sub">${u.binding ? `binding — the plan wanted ${num(u.wanted)}` : "not binding"}</div>
+      </div>`;
+  }).join("") + (res.cost_of_limits > 0 ? `<div class="sub">The limits add ${num(res.cost_of_limits, 2)} to expected stockout + holding cost.</div>` : "") : "";
+  const used = pl.models.filter((m) => pl.include.has(m.id)).length;
+  const main = `
+    ${kpiStrip([
+      { label: "Total to order", value: res ? num(res.total_order) : "—", sub: "units" },
+      { label: "Service target", value: cr != null ? `P${Math.round(cr * 100)}` : "—", sub: cr != null ? `in stock ${Math.round(cr * 100)}% of the time` : "set the two costs" },
+      { label: "Expected cost", value: res ? num(res.total_expected_cost, 2) : "—", sub: "shortage + holding" },
+      { label: "Models in plan", value: `${used} / ${pl.models.length}` },
+    ])}
+    ${pl.error ? `<div class="banner error">${esc(pl.error)}</div>` : ""}
+    ${res && res.problems && res.problems.length ? `<div class="banner warn">${res.problems.map((p) => `<div>${esc(p)}</div>`).join("")}</div>` : ""}
+    ${limitBars ? panel("Limits", `<div class="limits">${limitBars}</div>`) : ""}
+    ${panel("Orders", `<div class="elig-table-wrap tw"><table class="elig-table">
         <thead><tr><th>Use</th><th>Model</th><th>On hand</th><th>On order</th>
           ${limitsOn ? "<th>Unit cost</th><th>Unit volume</th>" : ""}<th>Demand P50 over cover</th>
           <th>Target stock</th><th>Order</th><th>In stock</th><th>Why</th></tr></thead>
         <tbody>${rows || `<tr><td colspan="9" class="mono-note">No saved models yet — save one at step 35.</td></tr>`}</tbody>
-      </table></div>
-      ${res && res.limits ? `<div class="pill-row" style="margin-top:10px">
-        ${Object.entries(res.limits).map(([name, u]) => `<span class="mono-note${u.binding ? " bad" : ""}">${esc(name)}: ${num(u.used)} of ${num(u.limit)}
-          ${u.binding ? `· binding (the plan wanted ${num(u.wanted)})` : "· not binding"}</span>`).join("")}
-        ${res.cost_of_limits > 0 ? `<span class="mono-note">· the limits add ${num(res.cost_of_limits, 2)} to expected stockout + holding cost</span>` : ""}
-      </div>` : ""}
-
-      <div class="foot-row">
-        <span>Total to order: <b class="mono">${res ? num(res.total_order) : "—"}</b> units
-          <span class="mono-note">· expected shortage + holding cost ${res ? num(res.total_expected_cost, 2) : "—"}</span></span>
-        <button class="pill dark" data-action="plan-download" ${res && res.rows && res.rows.length ? "" : "disabled"}>Download plan (CSV)</button>
-      </div>
-      <div class="subtle" style="margin-top:8px">Demand over the cover period sums the forecast; its spread comes from the calibrated P10–P90 (layer L5) when the model has it, otherwise from the model's own band, marked "uncalibrated". Expected costs assume normal demand.</div>
-    </div>`;
+      </table></div>`, { flush: true })}
+    <div class="sub">Demand over the cover period sums the forecast; its spread comes from the calibrated P10–P90 (layer L5) when the model has it, otherwise from the model's own band, marked "uncalibrated". Expected costs assume normal demand.</div>`;
+  return `
+    ${pageHead({ title: "Order plan",
+      lede: "Turn each saved model's latest forecast and its uncertainty into an order quantity. Set the costs and any shared limits; the plan balances running out against over-stocking. Nothing is forecast again here." })}
+    <div class="layout plan-layout">
+      <aside class="layout-side plan-inputs">${panel("Inputs", inputs)}</aside>
+      <div class="layout-main">${main}</div>
+    </div>
+    ${pageFoot(`<button class="pill ghost" data-action="predict-goto" data-screen="42">← Forecast</button>`,
+      `<button class="pill dark" data-action="plan-download" ${res && res.rows && res.rows.length ? "" : "disabled"}>Download plan (CSV)</button>`)}`;
 }
 
 function renderPredictRun() {
@@ -11505,31 +11503,14 @@ function renderPredictRun() {
   if (!picked || !up || !up.check.ok) return renderPredictData();
   const res = state.predictResult;
 
-  const resultBlock = !res ? "" : `
-    <div class="card" style="margin-top:14px">
-      <div class="title-row">
-        <div>
-          <h2 class="dv" style="margin:0">Forecast</h2>
-          <div class="mono-note">${esc(res.summary || "")}</div>
-        </div>
-        <button class="pill dark" data-action="predict-download">Download CSV</button>
-      </div>
-      ${(res.warnings || []).map((w) => `<div class="banner warn" style="margin-top:8px">${esc(w)}</div>`).join("")}
+  const resultBlock = !res ? "" : panel("Forecast", `
+      ${(res.warnings || []).map((w) => `<div class="banner warn" style="margin-bottom:8px">${esc(w)}</div>`).join("")}
       ${renderRollupControl(picked)}
-      ${renderForecastAt(res, picked)}
-    </div>`;
+      ${renderForecastAt(res, picked)}`,
+    { extra: `<span>${esc(res.summary || "")}</span><button class="pill dark small" data-action="predict-download">Download CSV</button>` });
 
-  return `
-    ${predictSteps(42)}
-    <div class="card">
-      <div class="title-row">
-        <div>
-          <h1 class="dv" style="margin:0">Forecast with ${esc(picked.name)}</h1>
-          <div class="mono-note">from <b>${esc(up.filename)}</b> — ${esc(up.history && up.history.rows !== null ? String(up.history.rows) + " rows" : "checked")}, columns accepted</div>
-        </div>
-      </div>
-      <div class="mono-note" style="margin-top:8px">Runs the saved bundle's own <code>inference.py</code> — the same script in the zip you can download. Nothing is refitted; every median, clip bound and scaler comes from the stored <code>preprocessing.json</code>.</div>
-      <div class="pill-row" style="margin-top:10px">
+  const controls = `
+      <div class="pill-row">
         <label class="field-inline">Mode
           <select data-action="predict-mode">
             ${["continue", "frozen", "refit"].map((mo) =>
@@ -11550,7 +11531,7 @@ function renderPredictRun() {
           ${state.predictBusy ? "forecasting…" : res ? "Run again →" : "Run forecast →"}
         </button>
       </div>
-      <div class="mono-note" style="margin-top:6px">
+      <div class="sub" style="margin-top:10px">
         <b>continue</b> forecasts from the last row of the uploaded file. <b>frozen</b> holds the original
         training origin and reproduces the bundled reference forecast — use it to check the bundle works.
         <b>refit</b> re-estimates the model's own parameters on the new history, keeping every preprocessing
@@ -11558,14 +11539,22 @@ function renderPredictRun() {
         anything beyond it is unverified.
       </div>
       ${state.predictError ? `<div class="banner error" style="margin-top:10px">${esc(state.predictError)}
-        ${state.predictHint ? `<div style="margin-top:6px">${esc(state.predictHint)}</div>` : ""}</div>` : ""}
-      <div class="foot-row">
-        <button class="pill ghost" data-action="predict-goto" data-screen="41">← New data</button>
-        <span class="mono-note">${res ? `${res.rows.length} periods · ${esc(String(res.seconds ?? ""))}s` : ""}</span>
-      </div>
-    </div>
+        ${state.predictHint ? `<div style="margin-top:6px">${esc(state.predictHint)}</div>` : ""}</div>` : ""}`;
+
+  return `
+    ${pageHead({ title: `Forecast with ${picked.name}`,
+      lede: "Runs the saved bundle's own inference.py — the same script that is in the zip. Nothing is refitted; every median, clip bound and scaler comes from the stored preprocessing.",
+      meta: `<div class="page-meta">from <b>${esc(up.filename)}</b> — ${esc(up.history && up.history.rows !== null ? String(up.history.rows) + " rows" : "checked")}, columns accepted</div>` })}
+    ${renderOnlinePanel(picked)}
+    ${res ? kpiStrip([
+      { label: "Periods forecast", value: fmtNum(res.rows.length) },
+      { label: "Run time", value: `${esc(String(res.seconds ?? "—"))} s` },
+      { label: "Mode", value: state.predictMode || "continue" },
+    ]) : ""}
+    ${panel("Run", controls)}
     ${resultBlock}
-    ${renderOnlinePanel(picked)}`;
+    ${pageFoot(`<button class="pill ghost" data-action="predict-goto" data-screen="41">← New data</button>`,
+      `<button class="pill" data-action="predict-goto" data-screen="43">Plan orders →</button>`)}`;
 }
 
 
