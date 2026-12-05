@@ -245,3 +245,73 @@ def test_the_ensemble_runs_through_steps_29_to_35_and_its_bundle_reproduces_itse
     reference = pd.read_csv(root / "tests/reference_forecast.csv")
     np.testing.assert_allclose(produced["forecast"], reference["forecast"], rtol=1e-5)
     assert {"p10", "p50", "p90"} <= set(produced.columns)
+
+
+# ------------------------------------------- tuning the ensemble's members
+def _ens_session():
+    from test_bundle import _built_session
+    c, fid, session = _built_session()
+    c.post(f"/api/files/{fid}/layers", json={"layers": {"ensemble": {"enabled": True}}})
+    members = ["ETS::seasonal", "Linear/Ridge/Lasso::ridge"]
+    c.post(f"/api/files/{fid}/eligibility/select", json={"series": "", "selected": members})
+    job = c.post(f"/api/files/{fid}/fit/start", json={}).get_json()["job_id"]
+    while c.get(f"/api/files/{fid}/fit/status?job_id={job}").get_json()["status"] == "running":
+        time.sleep(0.3)
+    c.post(f"/api/files/{fid}/ensemble", json={"series": "", "members": members, "method": "equal"})
+    return c, fid, session, members
+
+
+def test_validation_decides_base_or_tuned_and_the_weights_are_re_solved():
+    import types
+    import app as appmod
+
+    c, fid, session, members = _ens_session()
+    ctx = appmod._series_fit_context(session, None)
+    ridge = "Linear/Ridge/Lasso::ridge"
+
+    row = {"params": appmod._ensemble_params(session, None)}
+    big_gain = {ridge: types.SimpleNamespace(base_score=1.0, best_score=0.80, best_params={"alpha": 25.0})}
+    info = appmod._retune_ensemble(session, None, ctx, row, big_gain, None)
+    used = {m["key"]: m["used"] for m in info["members"]}
+    assert used == {"ETS::seasonal": "base", ridge: "tuned"}
+    assert row["params"]["member_params"] == {ridge: {"alpha": 25.0}}
+    assert abs(sum(row["params"]["weights"].values()) - 1) < 1e-6
+    assert info["changed"] and info["val_after"] is not None
+
+    row2 = {"params": appmod._ensemble_params(session, None)}
+    tiny_gain = {ridge: types.SimpleNamespace(base_score=1.0, best_score=0.99, best_params={"alpha": 3.0})}
+    info2 = appmod._retune_ensemble(session, None, ctx, row2, tiny_gain, None)
+    assert {m["key"]: m["used"] for m in info2["members"]}[ridge] == "base"
+    assert "margin required" in next(m for m in info2["members"] if m["key"] == ridge)["reason"]
+    assert "member_params" not in row2["params"] and not info2["changed"]
+
+
+def test_ticking_the_ensemble_tunes_its_members_and_ships_their_configuration():
+    from test_bundle import _run_refit
+
+    c, fid, session, members = _ens_session()
+    fit = c.get(f"/api/files/{fid}/fit/result").get_json()["result"]
+    ens_row = next(r for r in fit["rows"] if r["model"] == "Ensemble")
+    assert ens_row["tunable"] and ens_row["tunes_members"] == ["Linear/Ridge/Lasso::ridge"]
+
+    job = c.post(f"/api/files/{fid}/tune/start", json={"tune": ["Ensemble::weighted"],
+                                                      "carry": ["Ensemble::weighted"],
+                                                      "method": "random", "timeout_s": 60}).get_json()["job_id"]
+    while True:
+        st = c.get(f"/api/files/{fid}/tune/status?job_id={job}").get_json()
+        if st["status"] != "running":
+            break
+        time.sleep(0.5)
+    assert st["status"] == "done", st
+    rows = {r["model"]: r for r in st["result"]["rows"]}
+    assert rows["Linear/Ridge/Lasso"]["tuned"] is not None, "the member was tuned via the Ensemble tick"
+    et = rows["Ensemble"]["ensemble_tuning"]
+    assert {m["key"] for m in et["members"]} == set(members)
+    assert rows["Ensemble"]["base"]["test"]["mase"] is not None
+
+    out = _run_refit(c, fid, session, ["Ensemble::weighted::base"])
+    assert out["results"][0]["error"] is None
+    fitted = session["refit_state"][""]["results"][0].fitted
+    ridge_member = next(m for m in fitted["members"] if m["key"] == "Linear/Ridge/Lasso::ridge")
+    expect = rows["Ensemble"]["base"]["params"].get("member_params", {}).get("Linear/Ridge/Lasso::ridge") or {}
+    assert ridge_member["params"] == expect

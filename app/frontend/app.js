@@ -2665,11 +2665,19 @@ async function pollFitStatus(gen) {
 function toggleFitSelected(key) {
   if (!state.fitSelected) state.fitSelected = new Set();
   if (!state.fitCarry) state.fitCarry = new Set();
+  // Ticking the Ensemble ticks its tunable members (unticking unticks
+  // them): tuning an ensemble means tuning its members, then re-solving
+  // the weights.
+  const ensRow = key === "Ensemble::weighted"
+    ? ((state.fitResult && state.fitResult.rows) || []).find((r) => r.model === "Ensemble") : null;
+  const linked = ensRow ? (ensRow.tunes_members || []) : [];
   if (state.fitSelected.has(key)) {
     state.fitSelected.delete(key);
+    linked.forEach((k) => state.fitSelected.delete(k));
   } else {
     state.fitSelected.add(key);
     state.fitCarry.add(key);
+    linked.forEach((k) => { state.fitSelected.add(k); state.fitCarry.add(k); });
   }
   saveTickPlan();
   render();
@@ -6759,7 +6767,32 @@ function renderFitRow(r, folds) {
           ? ` <span title="every metric for this row came back undefined — the validation window it was scored on holds no usable actuals">no score</span>`
           : ""}</td>
       <td>${hasFolds ? `<span class="pill small" data-action="fit-toggle-folds" data-key="${esc(key)}">${expanded ? "close" : "open"}</span>` : `<span class="mono-note">—</span>`}</td>
-    </tr>${expanded && hasFolds ? renderFoldBreakdown(r, folds) : ""}`;
+    </tr>${expanded && hasFolds ? renderFoldBreakdown(r, folds) : ""}${r.model === "Ensemble" && !r.failed ? renderEnsembleMemberRows(r) : ""}`;
+}
+
+/**
+ * The Ensemble's members, under its row, with their weights. Each member's
+ * TUNE box is the same tick as on its own row: ticking the Ensemble ticks
+ * the tunable members, and any one can be unticked to keep it at base.
+ * The weights are never tuned; they are re-solved after step 31.
+ */
+function renderEnsembleMemberRows(r) {
+  const e = r.ensemble || {};
+  const weights = e.weights || {};
+  const tunable = new Set(r.tunes_members || []);
+  const sel = state.fitSelected || new Set();
+  return Object.entries(weights).filter(([, w]) => w > 0).map(([k, w]) => `
+    <tr class="ens-member-row">
+      <td>${tunable.has(k)
+        ? `<input type="checkbox" class="elig-checkbox" data-action="fit-toggle-select" data-key="${esc(k)}"
+              aria-label="Tune ${esc(k)}" ${sel.has(k) ? "checked" : ""}>`
+        : `<span class="mono-note" title="nothing to tune: its settings were searched at step 29">—</span>`}</td>
+      <td></td>
+      <td><span class="mono-note">└</span> ${esc(k.replace("::", " · "))} <span class="mono-note">member · ${Math.round(w * 100)}%</span></td>
+      <td colspan="11" class="mono-note">${tunable.has(k)
+        ? (sel.has(k) ? "will be tuned; kept tuned only if validation improves by the 3% margin" : "left at base settings")
+        : "nothing to tune — keeps its step 29 settings"}</td>
+    </tr>`).join("");
 }
 
 const FIT_ALL_STATUS_LABEL = {
@@ -7927,7 +7960,8 @@ function fitSeriesBody() {
   }
 
   const flaggedRows = localRows(fit.rows).filter((r) => !r.failed && r.caveats && r.caveats.length);
-  const nSelected = state.fitSelected ? state.fitSelected.size : 0;
+  // The Ensemble tick stands for its members; only members are tuned.
+  const nSelected = state.fitSelected ? [...state.fitSelected].filter((k) => k !== "Ensemble::weighted").length : 0;
   const nScorable = localRows(fit.rows).filter((r) => !r.failed && !r.is_benchmark).length;
   const nCarried = state.fitCarry ? state.fitCarry.size : 0;
 
@@ -9138,6 +9172,7 @@ function renderScreen18() {
       </div>
 
       ${gateSeriesBody()}
+      ${renderEnsembleTuningCard(t)}
 
       <div class="foot-row">
         <button class="pill ghost" data-action="back-to-17">← Back</button>
@@ -9157,6 +9192,41 @@ function renderScreen18() {
  * A gate-rejected configuration has no checkbox until it is explicitly
  * enabled, and the override is recorded against the run.
  */
+/** Layer L2 after step 31: what each member uses (decided on validation),
+ *  and the weights and score before and after. */
+function renderEnsembleTuningCard(t) {
+  const row = ((t && t.rows) || []).find((r) => r.model === "Ensemble");
+  const et = row && row.ensemble_tuning;
+  if (!et) return "";
+  const n = (v) => (v == null ? "—" : Number(v).toFixed(2));
+  const pct = (v) => `${Math.round((v || 0) * 100)}%`;
+  const short = (k) => k.replace("::", " · ");
+  const keys = Object.keys(et.weights_after || et.weights_before || {});
+  return `
+    <div class="card" style="margin-top:14px">
+      <h3 style="margin:0">Ensemble after tuning its members <span class="mono-note">(layer L2)</span></h3>
+      <div class="mono-note">Base or tuned was decided on <b>validation</b> for each member; the test window above is the ensemble's first look.</div>
+      <div class="elig-table-wrap" style="margin-top:10px"><table class="elig-table">
+        <thead><tr><th>Member</th><th>Base · validation</th><th>Tuned · validation</th><th>Used</th><th>Why</th></tr></thead>
+        <tbody>${et.members.map((m) => `<tr><td><b>${esc(short(m.key))}</b></td><td>${n(m.base_val)}</td>
+          <td>${n(m.tuned_val)}</td>
+          <td><span class="pill small${m.used === "tuned" ? " dark" : ""}">${esc(m.used)}</span></td>
+          <td class="mono-note">${esc(m.reason || "")}</td></tr>`).join("")}</tbody>
+      </table></div>
+      <div class="elig-table-wrap" style="margin-top:10px"><table class="elig-table">
+        <thead><tr><th></th>${keys.map((k) => `<th>${esc(short(k))}</th>`).join("")}<th>Method</th><th>Ensemble · honest validation</th></tr></thead>
+        <tbody>
+          <tr><td><b>Before tuning</b></td>${keys.map((k) => `<td>${pct((et.weights_before || {})[k])}</td>`).join("")}
+            <td>${esc(et.method_before || "—")}</td><td>${n(et.val_before)}</td></tr>
+          <tr><td><b>After tuning</b></td>${keys.map((k) => `<td>${pct((et.weights_after || {})[k])}</td>`).join("")}
+            <td>${esc(et.method_after || "—")}</td><td><b>${n(et.val_after)}</b></td></tr>
+        </tbody>
+      </table></div>
+      ${et.changed ? "" : `<div class="banner" style="margin-top:8px">No member was kept tuned, so the ensemble is unchanged from step 30.</div>`}
+      ${et.changed && et.beats_best_member === false ? `<div class="banner warn" style="margin-top:8px">After tuning, the blend does not beat its best member (${esc(short(et.best_member || ""))} ${n(et.best_member_val)}) on validation.</div>` : ""}
+    </div>`;
+}
+
 function keepCell(r, cfgName, cfg) {
   const key = `${r.model}::${r.variant}::${cfgName}`;
   const picked = state.downloadSelected || new Set();

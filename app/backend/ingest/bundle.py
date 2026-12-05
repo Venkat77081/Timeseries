@@ -490,7 +490,8 @@ def build_ensemble_bundle(
             **{k: result_json.get(k) for k in ("n_rows", "history_start", "history_end", "origin_date",
                                                 "test_metrics", "val_mase")},
             "model": mem["model"], "variant": mem["variant"], "config": "base",
-            "key": f"{mem['model']}::{mem['variant']}::base", "params": {}, "info": {},
+            "key": f"{mem['model']}::{mem['variant']}::{'tuned' if mem.get('params') else 'base'}",
+            "params": mem.get("params") or {}, "info": {},
             "forecast": [{"date": d, "mean": m_, "lower": (fc["lower"] or [None] * len(dates))[j],
                           "upper": (fc["upper"] or [None] * len(dates))[j]}
                          for j, (d, m_) in enumerate(zip(dates, fc["mean"]))],

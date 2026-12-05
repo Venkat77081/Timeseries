@@ -3410,13 +3410,15 @@ def _fit_ensemble(fold_train_target, fold_train_dates, pre_test_dates, pre_test_
         fc = _fit_one_model(
             member, variant, fold_train_target, fold_train_dates, pre_test_dates, pre_test_target,
             pre_test_regressors, train_row_count, h, m, freq_label, cfg, known_ahead_cols, elig_cfg,
-            seasonal_strength_label, prophet_mode, holidays_df, forecast_strategy, None, with_intervals,
+            seasonal_strength_label, prophet_mode, holidays_df, forecast_strategy,
+            ((params or {}).get("member_params") or {}).get(key), with_intervals,
             intermittency_label, imputation_overrides,
             structure.setdefault(key, {}) if structure is not None else None,
             panel, series_key, pooled_cache, pooled_cfg, pooled_known_ahead_cols,
         )
         fcs[key] = fc
         fitted_members.append({"key": key, "model": member, "variant": variant, "weight": w,
+                               "params": ((params or {}).get("member_params") or {}).get(key) or {},
                                "fitted": fc.fitted,
                                "forecast": {"mean": [float(v) for v in np.asarray(fc.mean, dtype=float)],
                                             "lower": None if fc.lower is None else [float(v) for v in np.asarray(fc.lower, dtype=float)],
@@ -4294,8 +4296,12 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
     candidates = sorted({f"{r['model']}::{r['variant']}" for r in rows
                          if not r.get("failed") and r["model"] != ens.ENSEMBLE_MODEL
                          and f"{r['model']}::{r['variant']}" in oof})
+    # "Tunable" here means "ticking it tunes its members": the weights are
+    # never tuned, they are re-solved after step 31 (see _retune_ensemble).
+    tunable_members = [k for k in members if is_tunable(*k.split("::", 1))]
     base = {"model": ens.ENSEMBLE_MODEL, "variant": ens.ENSEMBLE_VARIANT, "family": "ensemble",
-            "is_benchmark": False, "tunable": False, "fold_metrics": [], "caveats": []}
+            "is_benchmark": False, "tunable": bool(tunable_members), "tunes_members": tunable_members,
+            "fold_metrics": [], "caveats": []}
     method = (session.get("ensemble_method") or {}).get(series_key or "") or ens.AUTO
     built = ens.build(oof, members, oof_scale, cap=float(cfg.get("max_weight", ens.DEFAULT_CAP)),
                       loss=cfg.get("loss", "mae"), method=method) if len(members) >= 2 else None
@@ -4390,6 +4396,114 @@ def set_ensemble_members(file_id):
     for k in ("tune_results", "refit_results", "refit_state", "download_selection"):
         (session.get(k) or {}).pop(series_key, None)
     return jsonify({"result": fit})
+
+
+def _member_oof(ctx: dict, model: str, variant: str, params: dict | None) -> dict:
+    """One model's validation forecasts on EVERY fold, in the step 29
+    format, for a given configuration (a tuned member's winning params).
+    The same walk step 29 runs: per-fold clip bounds, non-overlapping
+    origins, actual history fed at each origin."""
+    h = ctx["h"]
+    out = {"fold": [], "position": [], "horizon": [], "y_true": [], "y_pred": [], "date": []}
+    for fold in ctx["folds"]:
+        source = _winsorized_for_window(ctx["pre_test_target"], ctx["pre_test_winsorize_idx"], fold.train_periods)
+        y_true_all = source.iloc[fold.train_periods:fold.train_periods + fold.validate_periods].to_numpy()
+        pos, mean_arr, _lo, _hi, _n, stride, _info = _rolling_origin_forecast(
+            ctx, model, variant, params, source, ctx["pre_test_dates"], ctx["pre_test_regressors"],
+            fold.train_periods, h, fold.validate_periods, with_intervals=False)
+        step = max(1, h * max(1, int(stride or 1)))
+        for p_, yp in zip(np.asarray(pos).tolist(), np.asarray(mean_arr, dtype=float).tolist()):
+            yt = float(y_true_all[p_])
+            row = fold.train_periods + int(p_)
+            out["fold"].append(int(fold.index))
+            out["position"].append(int(p_))
+            out["horizon"].append(int(p_) % step + 1)
+            out["y_true"].append(yt if math.isfinite(yt) else None)
+            out["y_pred"].append(yp if math.isfinite(yp) else None)
+            out["date"].append(str(pd.Timestamp(ctx["pre_test_dates"].iloc[row]).date())
+                               if row < len(ctx["pre_test_dates"]) else None)
+    return out
+
+
+def _retune_ensemble(session: dict, series_key: str | None, ctx: dict, ens_row: dict,
+                     tuning: dict, bench_val_mase: float | None) -> dict:
+    """Layer L2 after step 31, decided on VALIDATION only.
+
+    A member keeps its tuned configuration only if it beats its base on
+    the validation folds by the promotion margin (the same 3% step 32
+    uses). Each kept member gets one validation walk with its tuned params
+    so its forecasts exist on every fold; then the weights are re-solved
+    (best of 3, honest expanding-fold) from the members actually used.
+    Mutates `ens_row["params"]` so step 32, refit and the bundle use the
+    tuned members and the new weights."""
+    fit = (session.get("fit_results") or {}).get(series_key or "") or {}
+    oof = dict(fit.get("oof") or {})
+    scale = fit.get("oof_scale") or {}
+    before_row = next((r for r in fit.get("rows") or [] if r["model"] == ens.ENSEMBLE_MODEL), {}) or {}
+    weights_before = dict(ens_row["params"]["weights"])
+    members = [k for k, w in weights_before.items() if w > 0]
+    sv = lambda v: _mase_vs_benchmark(v, bench_val_mase)  # noqa: E731
+    decisions, member_params = [], {}
+    for k in members:
+        m_, v_ = k.split("::", 1)
+        t = tuning.get(k)
+        if t is None:
+            decisions.append({"key": k, "used": "base",
+                              "reason": "nothing to tune" if not is_tunable(m_, v_) else "not ticked for tuning"})
+            continue
+        base_v, tuned_v = t.base_score, t.best_score
+        better = base_v is not None and tuned_v is not None and tuned_v < base_v * PROMOTION_MARGIN
+        d = {"key": k, "base_val": sv(base_v), "tuned_val": sv(tuned_v), "used": "tuned" if better else "base"}
+        if better:
+            d["reason"] = (f"{(1 - tuned_v / base_v) * 100:.0f}% better on validation, "
+                           f"clears the {(1 - PROMOTION_MARGIN) * 100:.0f}% margin")
+            member_params[k] = dict(t.best_params or {})
+            oof[k] = _member_oof(ctx, m_, v_, member_params[k])
+        elif base_v is not None and tuned_v is not None and tuned_v < base_v:
+            d["reason"] = (f"only {(1 - tuned_v / base_v) * 100:.1f}% better on validation; "
+                           f"{(1 - PROMOTION_MARGIN) * 100:.0f}% margin required")
+        else:
+            d["reason"] = "the search found nothing better than the base configuration"
+        decisions.append(d)
+    info = {"members": decisions, "weights_before": weights_before,
+            "method_before": (before_row.get("ensemble") or {}).get("method"),
+            "val_before": before_row.get("mase"), "changed": bool(member_params)}
+    if not member_params:
+        info.update({"weights_after": weights_before, "method_after": info["method_before"],
+                     "val_after": info["val_before"]})
+        return info
+    cfg = _layers_config(session)["ensemble"]
+    method = (session.get("ensemble_method") or {}).get(series_key or "") or ens.AUTO
+    built = ens.build(oof, members, scale, cap=float(cfg.get("max_weight", ens.DEFAULT_CAP)),
+                      loss=cfg.get("loss", "mae"), method=method)
+    if built is None:
+        info.update({"weights_after": weights_before, "method_after": info["method_before"],
+                     "val_after": info["val_before"], "note": "could not re-solve; kept the step 30 weights"})
+        return info
+    bench = oof.get(f"{BENCHMARK}::benchmark") or {}
+    keep = set(zip(built["oof"]["fold"], built["oof"]["position"]))
+    per_fold = {}
+    for f_, p_, yt, yp in zip(bench.get("fold", []), bench.get("position", []), bench.get("y_true", []),
+                              bench.get("y_pred", [])):
+        if (f_, p_) in keep and yt is not None and yp is not None:
+            per_fold.setdefault(f_, []).append(abs(yt - yp))
+    vals = [np.mean(v) / (scale.get(f_) or scale.get(str(f_))) for f_, v in per_fold.items()
+            if scale.get(f_) or scale.get(str(f_))]
+    bench_raw = float(np.mean(vals)) if vals else None
+    ens_row["params"] = {"weights": dict(built["weights"]), "member_params": member_params}
+    info.update({
+        "weights_after": dict(built["weights"]), "method_after": built["method"],
+        "val_after": _mase_vs_benchmark(built["raw_mase"], bench_raw),
+        "best_member": built["best_member"],
+        "best_member_val": _mase_vs_benchmark(built["member_raw_mase"][built["best_member"]], bench_raw),
+        "beats_best_member": built["beats_best_member"],
+    })
+    # Layer L5: the ensemble's bands from its NEW validation errors.
+    if _layer_on(session, "intervals"):
+        cal = calibrate_intervals(built["oof"], ctx["h"])
+        if cal:
+            ctx.setdefault("interval_offsets", {})[f"{ens.ENSEMBLE_MODEL}::{ens.ENSEMBLE_VARIANT}"] = cal["offsets"]
+    return info
 
 
 def _ensemble_params(session: dict, series_key: str | None) -> dict | None:
@@ -4552,9 +4666,19 @@ def _run_tuning_and_gate(job, progress_cb, session: dict, series_key: str | None
         carry_set = {f"{r['model']}::{r['variant']}" for r in shortlist}
     else:
         carry_set = set(carry_keys) | tune_set   # tuning implies carrying
-    scored = [r for r in shortlist if f"{r['model']}::{r['variant']}" in carry_set]
     ens_params = _ensemble_params(session, series_key) if _layer_on(session, "ensemble") else None
     ens_key = f"{ens.ENSEMBLE_MODEL}::{ens.ENSEMBLE_VARIANT}"
+    # Ticking the Ensemble for tuning tunes its members: the weights are
+    # never tuned, they are re-solved afterwards from the members used.
+    tune_ensemble = bool(ens_params) and ens_key in tune_set
+    if tune_ensemble:
+        shortlisted = {f"{r['model']}::{r['variant']}" for r in shortlist}
+        for k, w in ens_params["weights"].items():
+            m_, v_ = k.split("::", 1)
+            if w > 0 and k in shortlisted and is_tunable(m_, v_):
+                tune_set.add(k)
+                carry_set.add(k)
+    scored = [r for r in shortlist if f"{r['model']}::{r['variant']}" in carry_set]
     if ens_params and (carry_keys is None or ens_key in carry_set):
         scored.append({"model": ens.ENSEMBLE_MODEL, "variant": ens.ENSEMBLE_VARIANT,
                        "family": "ensemble", "params": ens_params})
@@ -4598,6 +4722,15 @@ def _run_tuning_and_gate(job, progress_cb, session: dict, series_key: str | None
         tuning[key] = result
         done += result.n_trials
         progress_cb(done, total_steps, f"tuned {row['model']}")
+
+    # The ensemble, after its members were tuned: validation decides base
+    # vs tuned per member, then the weights are re-solved. The test window
+    # has not been touched yet -- it meets the ensemble once, below.
+    ens_tuning = None
+    ens_scored = next((r for r in scored if r["model"] == ens.ENSEMBLE_MODEL), None)
+    if tune_ensemble and ens_scored is not None:
+        progress_cb(done, total_steps, "ensemble · re-solving weights from the members used")
+        ens_tuning = _retune_ensemble(session, series_key, ctx, ens_scored, tuning, bench_val_mase)
 
     # ------------------------------------- step 32: one pass over the test window
     bench_test = None
@@ -4741,6 +4874,8 @@ def _run_tuning_and_gate(job, progress_cb, session: dict, series_key: str | None
                     if tuned_floored and tuned_test_mase is not None and bench_mase is not None else None
                 ),
             }
+        if model_name == ens.ENSEMBLE_MODEL and ens_tuning is not None:
+            entry["ensemble_tuning"] = ens_tuning
         rows_out.append(entry)
 
     _assign_selection_status(rows_out)
