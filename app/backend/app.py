@@ -4455,7 +4455,7 @@ def _retune_ensemble(session: dict, series_key: str | None, ctx: dict, ens_row: 
         better = base_v is not None and tuned_v is not None and tuned_v < base_v * PROMOTION_MARGIN
         d = {"key": k, "base_val": sv(base_v), "tuned_val": sv(tuned_v), "used": "tuned" if better else "base"}
         if better:
-            d["reason"] = (f"{(1 - tuned_v / base_v) * 100:.0f}% better on validation, "
+            d["reason"] = (f"{(1 - tuned_v / base_v) * 100:.1f}% better on validation, "
                            f"clears the {(1 - PROMOTION_MARGIN) * 100:.0f}% margin")
             member_params[k] = dict(t.best_params or {})
             oof[k] = _member_oof(ctx, m_, v_, member_params[k])
