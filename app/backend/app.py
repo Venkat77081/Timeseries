@@ -180,6 +180,7 @@ from ingest import ensemble as ens
 from ingest import online
 from ingest import decision
 from ingest import hierarchy as hier
+from ingest import staffing
 from ingest.bundle import build_ensemble_bundle
 from ingest.intervals import band as interval_band, calibrate as calibrate_intervals, coverage as interval_coverage, pinball
 
@@ -2352,6 +2353,8 @@ LAYER_DEFS = {
                   "implemented": True, "needs": "panel"},
     "decision": {"code": "L6", "name": "Turn forecasts into orders", "where": "Plan, after Predict",
                  "implemented": True, "needs": "intervals"},
+    "staffing": {"code": "L7", "name": "Staffing (Erlang A · B · C)", "where": "Plan, after Predict",
+                 "implemented": True, "needs": None},
 }
 DEFAULT_LAYERS_CONFIG = {
     "hybrid": {"enabled": False, "trend": "ridge_fourier"},
@@ -2360,6 +2363,7 @@ DEFAULT_LAYERS_CONFIG = {
     "online": {"enabled": False, "rule": "hedge", "mode": "propose", "eta": 0.5, "floor": 0.05},
     "hierarchy": {"enabled": False, "levels": [], "method": "mint_shrink"},
     "decision": {"enabled": False, "problem": "newsvendor"},
+    "staffing": {"enabled": False},
 }
 
 
@@ -7744,6 +7748,75 @@ def hierarchy_forecast(file_id):
         for i, d in enumerate(dates):
             lines.append(f"\"{n['label']}\",{n['level']},{d},{base[i, j]:.4f},{rec[i, j]:.4f}")
     return jsonify({"dates": dates, "method": res["method"], "nodes": out_nodes, "csv": "\n".join(lines) + "\n"})
+
+
+# --------------------------------------------------------------------------
+# Staffing (layer L7): agents or lines per interval from each saved model's
+# latest forecast. See ingest/staffing.py for the models and conventions.
+# --------------------------------------------------------------------------
+@app.get("/api/staffing")
+def staffing_options():
+    out = []
+    for m in registry.list_models():
+        last = registry.last_forecast(m["id"])
+        rows = (last or {}).get("rows") or []
+        out.append({
+            "id": m["id"], "name": m.get("name"), "target_column": m.get("target_column"),
+            "model": m.get("model"), "frequency": m.get("frequency"),
+            "has_forecast": bool(rows), "forecast_at": (last or {}).get("at"),
+            "first_date": rows[0]["date"] if rows else None, "periods": len(rows),
+            "calibrated": bool((last or {}).get("offsets")),
+        })
+    return jsonify({"defaults": staffing.DEFAULTS, "workloads": staffing.WORKLOADS,
+                    "models": staffing.MODELS, "fit_notes": staffing.FIT_NOTES,
+                    "intervals": list(staffing.INTERVALS), "quantiles": list(staffing.QUANTILES),
+                    "saved_models": out})
+
+
+@app.post("/api/staffing")
+def staffing_run():
+    """Body: {model_id, workload, model ("auto"|"A"|"B"|"C"|"W"), interval
+    (15|30|60|1440), quantile ("P50"|"P80"|"P90"), settings: {aht,
+    service_level, answer_within, patience, concurrency, blocking,
+    shrinkage, max_occupancy, workload_occupancy}, open, close, days
+    [0=Mon..6=Sun], split ("flat"|"profile"), profile_csv}."""
+    body = request.get_json(silent=True) or {}
+    mid = body.get("model_id")
+    meta = registry.get_model(mid) if mid else None
+    if meta is None:
+        return error("Pick a saved model.", 404)
+    last = registry.last_forecast(mid)
+    if not last or not last.get("rows"):
+        return error("This model has no forecast yet — run it on the Forecast step first.", 409)
+    days = body.get("days")
+    if days is not None and (not isinstance(days, list) or any(d not in range(7) for d in days)):
+        return error("days must be a list of weekday numbers, 0 = Monday.")
+    try:
+        interval = int(body.get("interval") or staffing.DEFAULTS["interval"])
+        plan = staffing.staffing_plan(
+            last["rows"], last.get("offsets"), workload=body.get("workload") or "calls",
+            model=body.get("model") or "auto", interval=interval,
+            quantile=body.get("quantile") or staffing.DEFAULTS["quantile"],
+            settings=body.get("settings") or {}, open_time=body.get("open") or staffing.DEFAULTS["open"],
+            close_time=body.get("close") or staffing.DEFAULTS["close"], days=days,
+            split=body.get("split") or "flat", profile_csv=body.get("profile_csv"))
+    except ValueError as exc:
+        return error(str(exc))
+    plan["model_name"] = meta.get("name")
+    plan["forecast_at"] = last.get("at")
+    plan["csv"] = staffing.plan_csv(plan)
+    return jsonify(_json_safe(plan))
+
+
+def _json_safe(obj):
+    """Infinite waits (an unstable queue) become null, not invalid JSON."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_json_safe(v) for v in obj]
+    return obj
 
 
 # --------------------------------------------------------------------------
