@@ -6830,15 +6830,21 @@ function renderEnsembleMemberRows(r) {
   const weights = e.weights || {};
   const tunable = new Set(r.tunes_members || []);
   const sel = state.fitSelected || new Set();
-  return Object.entries(weights).filter(([, w]) => w > 0).map(([k, w]) => `
-    <tr class="ens-member-row">
+  // Every member the blend was given, not only those with weight: a model
+  // the optimiser set to 0% was still added, and hiding it read as if the
+  // tick had been ignored.
+  const members = (e.members && e.members.length ? e.members : Object.keys(weights));
+  return members.map((k) => [k, weights[k] || 0]).map(([k, w]) => `
+    <tr class="ens-member-row${w > 0 ? "" : " ens-zero"}">
       <td>${tunable.has(k)
         ? `<input type="checkbox" class="elig-checkbox" data-action="fit-toggle-select" data-key="${esc(k)}"
               aria-label="Tune ${esc(k)}" ${sel.has(k) ? "checked" : ""}>`
         : `<span class="mono-note" title="nothing to tune: its settings were searched at step 29">—</span>`}</td>
       <td></td>
       <td><span class="mono-note">└</span> ${esc(k.replace("::", " · "))} <span class="mono-note">member · ${Math.round(w * 100)}%</span></td>
-      <td colspan="11" class="mono-note">${tunable.has(k)
+      <td colspan="11" class="mono-note">${w <= 0
+        ? `in the blend at 0% — ${esc(e.method === "equal" ? "no forecasts in common with the others" : "the weighting found it does not improve the blend")}; pick Equal weights below to force a share`
+        : tunable.has(k)
         ? (sel.has(k) ? "will be tuned; kept tuned only if validation improves by the 3% margin" : "left at base settings")
         : "nothing to tune — keeps its step 29 settings"}</td>
     </tr>`).join("");

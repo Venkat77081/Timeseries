@@ -1889,3 +1889,5 @@ button.opt { font: inherit; color: inherit; text-align: left; width: 100%; }
 .staff-label { font-weight: 600; font-size: var(--fs-small); }
 .staff-field input[type="number"], .staff-field input[type="time"] { width: 100%; }
 .staff-table th:not(:first-child), .staff-table td.num { text-align: right; }
+
+.ens-zero td { opacity: .62; }
