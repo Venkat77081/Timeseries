@@ -1572,3 +1572,4 @@ tr.ens-member-row td { background: color-mix(in srgb, var(--accent-soft) 45%, tr
 .staff-days { display: flex; gap: 6px 14px; flex-wrap: wrap; margin-top: 6px; }
 .staff-days label { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; color: var(--ink-2); }
 .staff-days input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; }
+.ens-zero td { opacity: .62; }
