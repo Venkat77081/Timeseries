@@ -209,6 +209,13 @@ def test_the_ensemble_runs_through_steps_29_to_35_and_its_bundle_reproduces_itse
     weights = row["ensemble"]["weights"]
     assert abs(sum(weights.values()) - 1) < 1e-6
     assert row["mase"] is not None and row["calibrated"] is not None
+    # The blend carries the full metric set, scored like every other row,
+    # and its 95% coverage comes from its calibrated (L5) band.
+    for k in ("rmse", "smape", "bias_pct", "fold_wins", "fold_total"):
+        assert row[k] is not None, k
+    assert row["rmse"] >= row["mae"] and 0 <= row["fold_wins"] <= row["fold_total"]
+    assert row["coverage_95"] == row["calibrated"].get("coverage_95")
+    assert len(row["fold_metrics"]) == row["fold_total"]
 
     # Manual override: re-solved from stored forecasts, no refit.
     two = members[:2]

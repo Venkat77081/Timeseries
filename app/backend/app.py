@@ -4032,6 +4032,8 @@ def _run_base_validation(job, progress_cb, session: dict, series_key: str | None
             entry = (r.get("ensemble") or {}).get("oof") if r["model"] == ens.ENSEMBLE_MODEL \
                 else oof.get(f"{r['model']}::{r['variant']}")
             r["calibrated"] = calibrate_intervals(entry, h) if entry else None
+            if r["model"] == ens.ENSEMBLE_MODEL and r["calibrated"]:
+                r["coverage_95"] = r["calibrated"].get("coverage_95")
 
     return {
         "series_key": series_key or "", "is_fallback": False,
@@ -4333,6 +4335,39 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
         bench_raw = float(np.mean(vals)) if vals else None
     scaled = lambda v: _mase_vs_benchmark(v, bench_raw)  # noqa: E731
     best = built["best_member"]
+    # The full metric set, fold by fold, from the blend's stored validation
+    # forecasts -- the same evaluate_fold every other row goes through, so
+    # RMSE, MAPE, sMAPE, skill, bias and fold wins mean the same thing here.
+    # Skill and fold wins are against the benchmark ON THE SAME POINTS.
+    bench_at_point = {}
+    if bench:
+        for f, p, yp in zip(bench["fold"], bench["position"], bench["y_pred"]):
+            bench_at_point[(f, p)] = yp
+    by_fold: dict = {}
+    eo = built["oof"]
+    for f, p, yt, yp in zip(eo["fold"], eo["position"], eo["y_true"], eo["y_pred"]):
+        if yt is None or yp is None:
+            continue
+        d = by_fold.setdefault(f, {"t": [], "p": [], "b": []})
+        d["t"].append(yt)
+        d["p"].append(yp)
+        bp = bench_at_point.get((f, p))
+        d["b"].append(np.nan if bp is None else bp)
+    fold_results, fold_bench = [], []
+    for f in sorted(by_fold):
+        d, scale = by_fold[f], oof_scale.get(f)
+        if not scale:
+            continue
+        yt, yp, yb = np.array(d["t"]), np.array(d["p"]), np.array(d["b"])
+        has_bench = bool(np.isfinite(yb).any())
+        bench_fold_mase = (float(np.nanmean(np.abs(yt - yb))) / scale) if has_bench else None
+        fold_results.append(evaluate_fold(yt, yp, None, None, scale, float("nan"), bench_fold_mase, f,
+                                          y_bench=yb if has_bench else None))
+        fold_bench.append(bench_fold_mase)
+    agg = aggregate_fold_metrics(fold_results) if fold_results else None
+    bench_row = next((r for r in rows if r.get("is_benchmark")), None)
+    # MAPE is dropped where the step 30 table drops it (intermittent series).
+    mape_off = bench_row is not None and bench_row.get("mape") is None and bench_row.get("mase") is not None
     caveats = [f"scored on folds {', '.join(str(f) for f in built['scored_folds'])} with weights "
                f"from earlier folds only; members re-scored on the same points"]
     if not built["beats_best_member"]:
@@ -4346,9 +4381,21 @@ def _ensemble_row(session: dict, series_key: str | None, rows: list[dict], oof: 
                      f"{ens.METHOD_LABELS[built['method']].lower()}"
                      f"{' (best of 3)' if built['method_auto'] else ' (your pick)'}",
         "mase": scaled(built["raw_mase"]), "raw_mase": built["raw_mase"],
-        "mae": built["mae"], "rmse": None, "mape": None, "smape": None, "skill": None,
-        "bias_pct": None, "coverage_95": None, "fold_wins": None, "fold_total": None,
-        "points_per_fold": built["points"], "low_evidence": False, "by_horizon_mase": None,
+        "mae": built["mae"],
+        "rmse": agg.rmse if agg else None,
+        "mape": None if (agg is None or mape_off) else agg.mape.value,
+        "mape_excluded": agg.mape.excluded_count if agg else None,
+        "mape_total": agg.mape.total_count if agg else None,
+        "smape": agg.smape if agg else None, "skill": agg.skill if agg else None,
+        "bias_pct": agg.bias_pct if agg else None,
+        # The blend has no band of its own; with layer L5 on, its calibrated
+        # band's cross-fold coverage is filled in where it is calibrated.
+        "coverage_95": None,
+        "fold_wins": agg.fold_wins if agg else None, "fold_total": agg.fold_total if agg else None,
+        "points_per_fold": agg.points_per_fold if agg else built["points"],
+        "low_evidence": bool(agg and agg.points_per_fold < LOW_EVIDENCE_POINTS),
+        "by_horizon_mase": [scaled(v) if v is not None else None for v in agg.by_horizon_mase] if agg else None,
+        "fold_metrics": [_fold_metrics_json(fm, b) for fm, b in zip(fold_results, fold_bench)],
         "caveats": caveats,
         "no_gain": not built["beats_best_member"],
         "ensemble": {**meta, "members": members, "left_out": left_out,
@@ -4395,6 +4442,8 @@ def set_ensemble_members(file_id):
     row = _ensemble_row(session, series_key or None, rows, fit["oof"], fit.get("oof_scale") or {})
     if row is not None and _layer_on(session, "intervals") and not row.get("failed"):
         row["calibrated"] = calibrate_intervals(row["ensemble"]["oof"], fit["horizon"])
+        if row["calibrated"]:
+            row["coverage_95"] = row["calibrated"].get("coverage_95")
     bench_at = next((i for i, r in enumerate(rows) if r["is_benchmark"]), len(rows))
     fit["rows"] = rows[:bench_at] + ([row] if row else []) + rows[bench_at:]
     for k in ("tune_results", "refit_results", "refit_state", "download_selection"):
