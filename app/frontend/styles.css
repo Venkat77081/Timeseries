@@ -1867,3 +1867,25 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .banner.ok > .banner-title:first-child::before    { content: "✓ "; font-size: 11px; }
 .banner { border-radius: var(--r-md); line-height: 1.5; }
 #screen > .banner, .layout-main > .banner, .layout-side > .banner { margin-bottom: var(--s4); }
+
+/* ======================================== layer L7: staffing (Predict) === */
+.staff-row { margin-top: var(--s4); max-width: 420px; }
+.staff-row select { width: 100%; }
+.staff-table td { white-space: nowrap; }
+.staff-bar { display: inline-block; width: 70px; height: 8px; margin-right: 8px; vertical-align: middle;
+             background: var(--surface-3); border-radius: 99px; overflow: hidden; }
+.staff-bar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+.staff-days { display: flex; gap: 6px 14px; flex-wrap: wrap; margin-top: 6px; }
+.staff-days label { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; color: var(--ink-2); }
+.staff-days input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; }
+
+/* Staffing (new frame) */
+button.opt { font: inherit; color: inherit; text-align: left; width: 100%; }
+.opt .opt-radio { width: 16px; height: 16px; border-radius: 99px; border: 2px solid var(--border-strong); flex: none; margin-top: 2px; }
+.opt.on .opt-radio { border: 5px solid var(--accent); }
+.opt-title, .opt-sub { display: block; }
+.staff-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: var(--s4); align-items: start; }
+.staff-field { display: flex; flex-direction: column; gap: 4px; }
+.staff-label { font-weight: 600; font-size: var(--fs-small); }
+.staff-field input[type="number"], .staff-field input[type="time"] { width: 100%; }
+.staff-table th:not(:first-child), .staff-table td.num { text-align: right; }
