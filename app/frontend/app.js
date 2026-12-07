@@ -328,6 +328,7 @@ const state = {
   predictUpload: null,      // { upload_id, filename, size_label, check, model }
   predictResult: null,
   plan: null, // Plan step (layer L6): {defaults, models, settings, items, include, result, rules}
+  staffing: null, // Staffing step (layer L7): {options, modelId, workload, model, interval, quantile, settings, ...}
   onlineState: {}, // model id -> GET /api/models/<id>/online (layer L3)
   onlineLoading: null,
   predictError: null,
@@ -3186,6 +3187,7 @@ function render() {
     case 41: html += renderPredictData(); break;
     case 42: html += renderPredictRun(); break;
     case 43: html += renderPlan(); break;
+    case 44: html += renderStaffing(); break;
   }
   // The step 30-33 tables carry up to 13 columns; the wizard's usual
   // 560px column can't show them without horizontal scrolling, which
@@ -10979,6 +10981,8 @@ const PREDICT_STEPS = [
   // Layer L6: order quantities from each saved model's latest forecast.
   // Always reachable: it reads saved forecasts, not this session's upload.
   { screen: 43, n: 4, label: "Plan orders" },
+  // Layer L7: agents or lines per interval from a saved model's forecast.
+  { screen: 44, n: 5, label: "Staffing" },
 ];
 
 function predictReach(screen) {
@@ -11344,6 +11348,210 @@ async function loadPlan() {
   }
 }
 
+// ------------------------------------------------- Staffing (layer L7)
+const STAFF_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+async function loadStaffing() {
+  try {
+    const opts = await api("/api/staffing");
+    const prev = state.staffing || {};
+    const withFc = opts.saved_models.filter((m) => m.has_forecast);
+    const workload = prev.workload || "calls";
+    state.staffing = {
+      options: opts,
+      modelId: prev.modelId && opts.saved_models.some((m) => m.id === prev.modelId) ? prev.modelId : (withFc[0] || {}).id || null,
+      workload, model: prev.model || "auto",
+      interval: prev.interval || opts.defaults.interval, quantile: prev.quantile || opts.defaults.quantile,
+      settings: prev.settings || staffDefaults(opts, workload),
+      open: prev.open || opts.defaults.open, close: prev.close || opts.defaults.close,
+      days: prev.days || new Set(opts.defaults.days), split: prev.split || "flat", profile: prev.profile || null,
+      result: null, error: null,
+    };
+    await recomputeStaffing();
+  } catch (err) {
+    state.fatalError = err.message;
+    render();
+  }
+}
+
+/** The settings a workload starts from: the shared defaults, then its own. */
+function staffDefaults(opts, workload) {
+  const d = opts.defaults, w = opts.workloads[workload];
+  return {
+    aht: w.aht, answer_within: w.answer_within, patience: w.patience, concurrency: w.concurrency,
+    service_level: d.service_level, shrinkage: d.shrinkage, max_occupancy: d.max_occupancy,
+    workload_occupancy: d.workload_occupancy, blocking: d.blocking,
+  };
+}
+
+function staffModelUsed(sf) {
+  return sf.model === "auto" ? sf.options.workloads[sf.workload].recommended : sf.model;
+}
+
+async function recomputeStaffing() {
+  const sf = state.staffing;
+  if (!sf) return;
+  if (!sf.modelId) { sf.result = null; render(); return; }
+  const m = staffModelUsed(sf);
+  const settings = { ...sf.settings };
+  // Workload on phone lines has no response window: each interval stands alone.
+  if (m === "W" && sf.workload === "lines") settings.answer_within = 0;
+  try {
+    sf.result = await api("/api/staffing", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model_id: sf.modelId, workload: sf.workload, model: sf.model, interval: sf.interval,
+        quantile: sf.quantile, settings, open: sf.open, close: sf.close, days: [...sf.days].sort(),
+        split: sf.split, profile_csv: sf.profile ? sf.profile.text : null,
+      }),
+    });
+    sf.error = null;
+  } catch (err) {
+    sf.result = null;
+    sf.error = err.message;
+  }
+  render();
+}
+
+/** The inputs that mean something for this workload and model, with the
+ *  unit each is typed in (the API takes seconds and fractions). */
+function staffFields(sf) {
+  const m = staffModelUsed(sf), wl = sf.workload;
+  const long = wl === "emails";
+  const time = (key, label, help) => long
+    ? { key, label: `${label} (hours)`, scale: 3600, help }
+    : { key, label: `${label} (seconds)`, scale: 1, help };
+  const f = [{ key: "aht", label: wl === "lines" ? "Average call length (seconds)" : "Average handle time (seconds)", scale: 1,
+               help: wl === "chats" ? "per chat" : "talk + after-contact work" }];
+  if (wl === "chats") f.push({ key: "concurrency", label: "Concurrent chats per agent", scale: 1, step: 1, help: "slots each agent works at once" });
+  if (m === "A" || m === "C") {
+    f.push({ key: "service_level", label: "Service level target (%)", scale: 0.01, help: "share answered within the time below" });
+    f.push(time("answer_within", "Answer within", ""));
+  }
+  if (m === "A") f.push(time("patience", "Average patience", "how long before people give up"));
+  if (m === "B") f.push({ key: "blocking", label: "Blocking target (%)", scale: 0.01, help: "share turned away when all are busy" });
+  if (m === "W") {
+    if (wl !== "lines") f.push(long ? time("answer_within", "Response target", "cleared within")
+                                    : { key: "answer_within", label: "Response target (minutes)", scale: 60, help: "cleared within" });
+    f.push({ key: "workload_occupancy", label: "Max occupancy (%)", scale: 0.01, help: "deferred work runs hotter" });
+  }
+  if (wl !== "lines") {
+    f.push({ key: "shrinkage", label: "Shrinkage (%)", scale: 0.01, help: "breaks, training, absence" });
+    if (m !== "W") f.push({ key: "max_occupancy", label: "Max occupancy (%)", scale: 0.01, help: "cap on time busy" });
+  }
+  return f;
+}
+
+function renderStaffing() {
+  const sf = state.staffing;
+  if (!sf) return `<div class="card"><div class="subtle">Loading saved forecasts…</div></div>`;
+  const o = sf.options, W = o.workloads[sf.workload], m = staffModelUsed(sf), res = sf.result;
+  const pct = (v, dp = 1) => (v == null ? "—" : `${(v * 100).toFixed(dp)}%`);
+  const dur = (v) => (v == null ? "—" : v >= 3600 ? `${(v / 3600).toFixed(1)} h` : v >= 60 ? `${(v / 60).toFixed(1)} min` : `${v.toFixed(0)} s`);
+  const chip = (action, value, label, on, extra = "") =>
+    `<button class="pill small ${on ? "dark" : "ghost"}" data-action="${action}" data-value="${esc(String(value))}" ${extra}>${esc(label)}</button>`;
+  const models = o.saved_models;
+  const lines = sf.workload === "lines";
+  const noun = lines ? "lines" : "agents";
+  const fields = staffFields(sf).map((f) => {
+    const v = sf.settings[f.key];
+    const shown = v == null ? "" : +(v / f.scale).toFixed(4);
+    return `<label class="plan-field">${esc(f.label)}
+      <input type="number" step="${f.step || "any"}" min="0" value="${esc(String(shown))}" data-action="staff-setting" data-key="${f.key}" data-scale="${f.scale}">
+      ${f.help ? `<span class="mono-note">${esc(f.help)}</span>` : ""}</label>`;
+  }).join("");
+  const step = res && res.split_info ? res.split_info.forecast_step_minutes : null;
+  const splitting = step != null && step > sf.interval && sf.interval !== 1440;
+
+  const s = res ? res.summary : null;
+  const quality = !s ? null
+    : m === "A" ? ["Expected abandon", pct(s.abandon), `service level ${pct(s.service_level)}`]
+    : m === "C" ? ["Expected service level", pct(s.service_level), `average wait ${dur(s.asa)}`]
+    : m === "B" ? ["Worst blocking", pct(s.max_blocking, 2), `target ${pct(sf.settings.blocking, 1)}`]
+    : ["Average occupancy", pct(s.occupancy), `cap ${pct(sf.settings.workload_occupancy, 0)}`];
+  const maxAgents = res ? Math.max(1, ...res.intervals.map((r) => r.agents)) : 1;
+  const cols = ["Interval", `Forecast ${W.unit} (${sf.quantile})`, lines ? "Lines" : "Agents"]
+    .concat(lines ? [] : ["Scheduled"])
+    .concat(m === "A" || m === "C" ? ["Service level", "Avg wait"] : [])
+    .concat(m === "A" ? ["Abandon"] : []).concat(m === "B" ? ["Blocking"] : []).concat(["Occupancy"]);
+  const sameDay = res && res.intervals.length && res.intervals.every((r) => r.start.slice(0, 10) === res.intervals[0].start.slice(0, 10));
+  const rows = res ? res.intervals.map((r) => `<tr>
+      <td class="mono-note">${esc(sameDay ? r.start.slice(11) : r.start)}–${esc(r.end.slice(11))}</td>
+      <td>${r.volume.toFixed(r.volume < 20 ? 1 : 0)}</td>
+      <td><span class="staff-bar"><i style="width:${(100 * r.agents / maxAgents).toFixed(0)}%"></i></span><b>${r.agents}</b></td>
+      ${lines ? "" : `<td>${r.scheduled}</td>`}
+      ${m === "A" || m === "C" ? `<td>${pct(r.service_level)}</td><td>${dur(r.asa)}</td>` : ""}
+      ${m === "A" ? `<td>${pct(r.abandon)}</td>` : ""}${m === "B" ? `<td>${pct(r.blocking, 2)}</td>` : ""}
+      <td class="${r.occupancy > 0.88 ? "warn-note" : ""}">${pct(r.occupancy)}</td></tr>`).join("") : "";
+
+  return `
+    ${predictSteps(44)}
+    <div class="card">
+      <h1 class="dv" style="margin:0">Staffing</h1>
+      <div class="mono-note">Layer L7 · agents or lines per interval from a saved model's latest forecast. Nothing is forecast again here.</div>
+
+      <div class="staff-row">
+        <label class="plan-field">Forecast
+          <select data-action="staff-model-id" aria-label="Saved model">
+            ${models.length ? models.map((x) => `<option value="${esc(x.id)}" ${x.id === sf.modelId ? "selected" : ""} ${x.has_forecast ? "" : "disabled"}>${esc(x.name)}${x.has_forecast ? ` · ${x.periods} periods` : " · no forecast yet"}</option>`).join("")
+              : `<option>No saved models yet</option>`}
+          </select></label>
+      </div>
+
+      <h3 class="proj-section">Workload</h3>
+      <div class="pill-row">${Object.entries(o.workloads).map(([k, v]) => chip("staff-workload", k, v.label, sf.workload === k)).join("")}</div>
+
+      <h3 class="proj-section">Staffing interval</h3>
+      <div class="pill-row">${o.intervals.map((iv) => chip("staff-interval", iv, iv === 1440 ? "Daily" : `${iv} min`, sf.interval === iv)).join("")}</div>
+      ${splitting ? `<div class="pill-row" style="margin-top:8px"><span class="mono-note">The forecast is ${step === 1440 ? "daily" : step === 60 ? "hourly" : `every ${step} min`}, so each period is split into ${sf.interval}-min intervals inside opening hours:</span>
+        ${chip("staff-split", "flat", "Flat over opening hours", sf.split === "flat")}
+        ${chip("staff-split", "profile", "By an uploaded profile", sf.split === "profile")}
+        ${sf.split === "profile" ? `<label class="pill ghost small" style="cursor:pointer">${sf.profile ? esc(sf.profile.name) : "Upload profile CSV"}
+          <input type="file" accept=".csv,text/csv" data-action="staff-profile" style="display:none"></label>
+          <span class="mono-note">columns: weekday (optional), time, share</span>` : ""}</div>` : ""}
+
+      <h3 class="proj-section">Model <span class="mono-note">· any model works with any workload</span></h3>
+      <div class="pill-row">
+        ${chip("staff-mmodel", "auto", `Auto (${o.models[W.recommended]})`, sf.model === "auto")}
+        ${Object.entries(o.models).map(([k, v]) => chip("staff-mmodel", k, v + (k === W.recommended ? " ★" : ""), sf.model === k)).join("")}
+      </div>
+      ${o.fit_notes[sf.workload][m] ? `<div class="banner warn" style="margin-top:8px">${esc(o.models[m])} on ${esc(W.label.toLowerCase())}: ${esc(o.fit_notes[sf.workload][m])}</div>` : ""}
+
+      <h3 class="proj-section">Targets and inputs</h3>
+      <div class="plan-settings">${fields}</div>
+
+      <h3 class="proj-section">Opening hours and forecast</h3>
+      <div class="plan-settings">
+        <label class="plan-field">Opens <input type="time" value="${esc(sf.open)}" data-action="staff-hours" data-key="open"></label>
+        <label class="plan-field">Closes <input type="time" value="${esc(sf.close === "24:00" ? "23:59" : sf.close)}" data-action="staff-hours" data-key="close"></label>
+        <div class="plan-field">Open on
+          <div class="staff-days">${STAFF_DAYS.map((d, i) => `<label><input type="checkbox" data-action="staff-day" data-value="${i}" ${sf.days.has(i) ? "checked" : ""}> ${d}</label>`).join("")}</div></div>
+        <div class="plan-field">Staff to
+          <div class="pill-row">${o.quantiles.map((q) => chip("staff-quantile", q, q, sf.quantile === q)).join("")}</div>
+          <span class="mono-note">P80 covers about 4 days in 5</span></div>
+      </div>
+      ${sf.error ? `<div class="banner error" style="margin-top:10px">${esc(sf.error)}</div>` : ""}
+      ${!models.some((x) => x.has_forecast) ? `<div class="banner warn" style="margin-top:10px">No saved model has a forecast yet. Save one at step 35, then run it on the Forecast step.</div>` : ""}
+    </div>
+
+    ${res ? `<div class="card">
+      <div class="title-row"><div><h2 class="dv" style="margin:0">Staffing plan · ${esc(res.model_label)} · ${esc(res.quantile)}</h2>
+        <div class="mono-note">${esc(res.model_name || "")} · ${res.intervals.length} interval${res.intervals.length === 1 ? "" : "s"} · ${esc(res.split_info.how)}${res.calibrated ? " · calibrated band" : ""}</div></div>
+        <button class="pill dark" data-action="staff-download">Download CSV</button></div>
+      <div class="stat-grid4">
+        <div class="stat-box"><span class="k">Peak ${noun}</span><div class="v">${s.peak_agents}</div><div class="mono-note">${esc(s.peak_at)}</div></div>
+        <div class="stat-box"><span class="k">${lines ? "Line" : "Agent"}-hours</span><div class="v">${s.agent_hours.toFixed(0)}</div><div class="mono-note">${s.volume.toFixed(0)} ${esc(W.unit)} in hours</div></div>
+        ${lines ? "" : `<div class="stat-box"><span class="k">Scheduled at peak</span><div class="v">${s.peak_scheduled}</div><div class="mono-note">after ${pct(sf.settings.shrinkage, 0)} shrinkage</div></div>`}
+        <div class="stat-box"><span class="k">${esc(quality[0])}</span><div class="v">${quality[1]}</div><div class="mono-note">${esc(quality[2])}</div></div>
+      </div>
+      ${res.notes.filter((n) => n !== res.fit_note).map((n) => `<div class="banner" style="margin-top:8px">${esc(n)}</div>`).join("")}
+      <div class="elig-table-wrap" style="margin-top:12px;max-height:520px;overflow:auto"><table class="elig-table staff-table">
+        <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+        <tbody>${rows}</tbody></table></div>
+      <div class="subtle" style="margin-top:8px">Service level counts every contact offered: one that gives up before the threshold was not answered within it. Within an interval arrivals are taken as steady, which is why the interval matters.</div>
+    </div>` : ""}`;
+}
+
 async function recomputePlan() {
   const pl = state.plan;
   if (!pl) return;
@@ -11690,6 +11898,7 @@ function handleAction(action, el, e) {
       state.screen = target;
       render();
       if (target === 43) loadPlan();
+      if (target === 44) loadStaffing();
       break;
     }
     case "predict-pick":
@@ -12070,6 +12279,64 @@ function handleAction(action, el, e) {
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
         a.download = "order_plan.csv";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
+      break;
+    case "staff-model-id":
+      if (state.staffing) { state.staffing.modelId = el.value; recomputeStaffing(); }
+      break;
+    case "staff-workload":
+      if (state.staffing && state.staffing.workload !== el.dataset.value) {
+        const sf = state.staffing;
+        sf.workload = el.dataset.value;
+        sf.model = "auto";
+        // handle time, targets and concurrency belong to the workload
+        sf.settings = { ...sf.settings, ...Object.fromEntries(Object.entries(staffDefaults(sf.options, sf.workload))
+          .filter(([k]) => ["aht", "answer_within", "patience", "concurrency"].includes(k))) };
+        recomputeStaffing();
+      }
+      break;
+    case "staff-mmodel":
+      if (state.staffing) { state.staffing.model = el.dataset.value; recomputeStaffing(); }
+      break;
+    case "staff-interval":
+      if (state.staffing) { state.staffing.interval = Number(el.dataset.value); recomputeStaffing(); }
+      break;
+    case "staff-quantile":
+      if (state.staffing) { state.staffing.quantile = el.dataset.value; recomputeStaffing(); }
+      break;
+    case "staff-split":
+      if (state.staffing) { state.staffing.split = el.dataset.value; recomputeStaffing(); }
+      break;
+    case "staff-profile":
+      if (state.staffing && el.files && el.files[0]) {
+        const file = el.files[0];
+        file.text().then((text) => { state.staffing.profile = { name: file.name, text }; recomputeStaffing(); });
+      }
+      break;
+    case "staff-setting":
+      if (state.staffing && el.value !== "") {
+        state.staffing.settings[el.dataset.key] = Number(el.value) * Number(el.dataset.scale || 1);
+        recomputeStaffing();
+      }
+      break;
+    case "staff-hours":
+      if (state.staffing && el.value) { state.staffing[el.dataset.key] = el.value; recomputeStaffing(); }
+      break;
+    case "staff-day":
+      if (state.staffing) {
+        const d = Number(el.dataset.value);
+        if (state.staffing.days.has(d)) state.staffing.days.delete(d); else state.staffing.days.add(d);
+        recomputeStaffing();
+      }
+      break;
+    case "staff-download":
+      if (state.staffing && state.staffing.result) {
+        const blob = new Blob([state.staffing.result.csv], { type: "text/csv" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "staffing_plan.csv";
         a.click();
         URL.revokeObjectURL(a.href);
       }
